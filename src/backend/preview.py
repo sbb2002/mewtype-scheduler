@@ -135,6 +135,10 @@ def make_item(
     item["info_at"] = fields.get("info_at")
     item["api_start_seen"] = fields.get("api_start_seen")
     item["assumed_live"] = fields.get("assumed_live", False)
+    # (v5.0.0) 인스타 예고 전용 키 — 넘긴 경우에만 넣는다(YouTube 항목의 JSON 모양은 그대로)
+    for k in ("platform", "search_checked", "ig_miss"):
+        if k in fields:
+            item[k] = fields[k]
 
     # expires_at 계산 (명세 0.1)
     expires_at = fields.get("expires_at")
@@ -720,5 +724,13 @@ if __name__ == "__main__":
     assert allows_api_time({}) and allows_api_time({"auto_edit": "yt"}) and not allows_api_time({"auto_edit": "manual"})
     assert set(PROTECTED_TIME_SOURCES) == {"personal", "x-relay", "manual"}, "보호 출처 목록 실패"
     print("✓ (v4.7.2) auto_edit_level · allows_tweet_edit · allows_api_time")
+
+    # Test 16: (v5.0.0) 인스타 키 — 넘긴 경우에만 들어가고, 안 넘기면 YouTube 항목 모양 그대로
+    _ig = make_item(channel_key="arale", state="announced", source="personal", now_iso=now,
+                    platform="instagram", search_checked=True, ig_miss=0, scheduled_start="2026-09-09T13:00:00Z")
+    assert _ig["platform"] == "instagram" and _ig["search_checked"] is True and _ig["ig_miss"] == 0, _ig
+    _yt = make_item(channel_key="arale", state="announced", source="personal", now_iso=now)
+    assert not ({"platform", "search_checked", "ig_miss"} & set(_yt)), sorted(_yt)
+    print("✓ (v5.0.0) make_item: platform · search_checked · ig_miss 는 넘긴 경우에만 담긴다")
 
     print("\n✓ All 14 self-test assertions passed")
