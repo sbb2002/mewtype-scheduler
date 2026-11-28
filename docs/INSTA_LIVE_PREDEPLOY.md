@@ -42,7 +42,7 @@
    ```
    접근 권한은 따로 줄 필요 없다 — `deploy/setup.sh` 가 접수 서비스 실행 계정(INVOKER_SA)에 프로젝트 단위 `secretAccessor` 를 이미 준다.
    세션을 바꿀 때: `gcloud secrets versions add IG_SESSION_JSON --data-file=-` 뒤 `deploy_telegram.sh` 재배포(값이 바뀌면 「세션 만료」 기록이 저절로 지워진다).
-8. **배포** — 두 서비스 공통 코드가 바뀌었으므로 둘 다: `bash deploy/deploy.sh` · `bash deploy/deploy_telegram.sh`. 배포 전 로컬 트리가 `origin/feat-insta-live` 병합본과 같은지 확인(로컬 트리를 그대로 올린다 — v3.9 사고).
+8. **배포** — 두 서비스 공통 코드가 바뀌었으므로 둘 다: `bash deploy/deploy.sh` · `bash deploy/deploy_telegram.sh`. 배포 전 로컬 트리가 병합된 `origin/main` 과 같은지 확인(로컬 트리를 그대로 올린다 — v3.9 사고).
 9. **Cloud Run 에서 세션이 통하는지**(미검증 — 데이터센터 IP 차단 가능) — 배포 뒤 인스타 예고가 올라온 날, 예정 10분 전부터 Cloud Run 로그에서 `인스타` · `ig_check` 를 본다.
    `세션 만료` DM 이 오면 Cloud Run 에서는 막힌 것 — 그때는 종료 감지 없이(시간 안전망만) 운영할지 결정한다.
 
