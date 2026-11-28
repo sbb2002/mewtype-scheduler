@@ -1,5 +1,5 @@
 [1] flow beginning
-    - go to [35]
+    - go to [59]                                  ← 변경(v5.0.0): [35] → [59]
 [35] fork stop with
     - OK route: go to [2]
     - NEW route: go to [43]
@@ -60,7 +60,7 @@
 [36] expression true?
     - formula: `pkg = "com.sec.android.app.sbrowser" && contains(coalesce(nx["android.template"], ""), "BigTextStyle") != 0 && contains(coalesce(nx["pde_noti_tag"], ""), "#1tweet-") != 0 && trim(coalesce(nx["android.text"], nx["android.bigText"], "")) != ""`
     - YES route: go to [38]
-    - NO route: end
+    - NO route: go to [57]                        ← 변경(v5.0.0): end → [57] (인스타 알림 확인)
 [38] variable set
     - go to [48]                                  ← 변경: [40] → [48]
     - variable: body
@@ -73,6 +73,44 @@
                 "title": coalesce(nx["android.title"], ""),
                 "template": coalesce(nx["android.template"], ""),
                 "tag": coalesce(nx["pde_noti_tag"], "")
+            }
+        )
+        ```
+
+# ── 인스타 라이브 (v5.0.0) — 명세 docs/INSTA_LIVE_SPEC.md §5 ────────────────────────────────
+# 폰 Instagram 앱: 아라레 계정 라이브 알림 켜기(운영자 완료). 라이브가 아닌 알림(게시물 · 스토리)은 서버가 걸러 무시한다 — 폰에서 거르지 않는다.
+
+[59] fork                                         ← 신규(v5.0.0): 인스타 알림 갈래
+    - OK route : go to [35]
+    - NEW route : go to [55]
+[55] when notification                            ← 신규(v5.0.0)
+    - go to [56]
+    - package: com.instagram.android
+    - variables
+        <output>
+        - posted package: pkg
+        - title: ntitle
+        - message: nmsg
+        - nticker: nticker
+        - dictionary of extras: nx
+[56] fork stop with                               ← 신규(v5.0.0)
+    - OK route : go to [55]
+    - NEW route : go to [45]
+[57] expression true?                             ← 신규(v5.0.0): 인스타 알림만 중계
+    - formula: `pkg = "com.instagram.android"`
+    - YES route: go to [58]
+    - NO route: end
+[58] variable set                                 ← 신규(v5.0.0)
+    - go to [48]
+    - variable: body
+    - values:
+        ```
+        urlEncode(
+            {
+                "source": "ig",
+                "title": coalesce(nx["android.title"], ntitle, ""),
+                "text": coalesce(nx["android.bigText"], nx["android.text"], nmsg, nticker, ""),
+                "tag": coalesce(nx["android.subText"], "")
             }
         )
         ```
