@@ -902,7 +902,7 @@ def merge_member_live(prev_items: list[dict], live: dict, now_iso: str
     # 3) 예고 자리표시 제자리 승격 — 알림 시각과 가장 가까운 것
     best = None
     for idx, it in enumerate(items):
-        if (it.get("channel_key") != ck or it.get("video_id")
+        if (it.get("channel_key") != ck or it.get("video_id") or it.get("platform") == "instagram"
                 or it.get("state") not in ("announced", "upcoming", "watching")):
             continue
         ss = _parse_iso(it.get("scheduled_start"))
@@ -983,16 +983,18 @@ def merge_ig_live(items: list[dict], channel_key: str, event: str, at: str, now_
         if it.get("channel_key") != channel_key or it.get("platform") != "instagram":
             continue
         st = it.get("state")
-        if st not in ("announced", "watching", "live"):
+        # end 는 start 에서만 후보 — 끝난 뒤 다시 방송이 보이거나 시작 알림이 늦게 와도 새 카드를 만들지 않고 되살린다
+        if st not in ("announced", "watching", "live") and not (st == "end" and event == "start"):
             continue
-        ref = _parse_iso(it.get("scheduled_start") if st != "live" else (it.get("actual_start") or it.get("scheduled_start")))
+        on_air = st in ("live", "end")
+        ref = _parse_iso(it.get("scheduled_start") if not on_air else (it.get("actual_start") or it.get("scheduled_start")))
         if ref is None:
-            if st != "live":
+            if not on_air:
                 continue
             d = float("inf")              # 시각 없는 live 는 마지막 후보
         else:
             d = abs((at_dt - ref).total_seconds())
-            if d > (max_sec if st == "live" else IG_MATCH_SEC):
+            if d > (max_sec if on_air else IG_MATCH_SEC):
                 continue
         if best is None or d < best[0]:
             best = (d, idx)
@@ -1787,6 +1789,9 @@ if __name__ == "__main__":
     _l2 = {i["id"]: i for i in _m2}[_ann["id"]]
     assert _c and _l2["state"] == "end" and _l2["ig_miss"] == 2 and _l2["actual_end"] == "2026-11-28T15:10:00Z", _l2
     assert merge_ig_live(_m2, "arale", "miss", "2026-11-28T15:20:00Z", "2026-11-28T15:20:00Z")[1] is False
+    _rv, _c = merge_ig_live(_m2, "arale", "start", "2026-11-28T14:05:00Z", "2026-11-28T15:12:00Z")
+    _lr = {i["id"]: i for i in _rv}[_ann["id"]]
+    assert _c and len(_rv) == len(_m2) and _lr["state"] == "live" and _lr["ig_miss"] == 0 and not _lr.get("actual_end"), _lr
     _new, _c = merge_ig_live([_ytv], "ritsu", "start", "2026-11-28T16:00:00Z", "2026-11-28T16:00:00Z",
                              via="ig_check", url="https://www.instagram.com/ritsu_yumemita")
     _ng = [i for i in _new if i.get("platform") == "instagram"]
@@ -1794,6 +1799,13 @@ if __name__ == "__main__":
     assert _ng[0]["source"] == "ig-check" and _ng[0]["video_id"] is None and _ng[0]["expires_at"] == "2026-11-28T20:30:00Z"
     print("  merge_ig_live: 예고→start→live · start 멱등 · miss 1회 유지 · miss 2회 end · 없으면 새 항목 · YouTube 불변")
 
+    # 플랫폼이 다르면 시각이 가까워도 다른 방송 — 개인 예고 머지(match_item) · YouTube 회원 라이브 알림(merge_member_live 3단계)
+    _yt45 = dict(_ytv, video_id=None, id="pvYT45", scheduled_start="2026-11-28T14:10:00Z")
+    assert preview.match_item([_yt45], _ann) is None and preview.match_item([_ann], _yt45) is None
+    _ml, _c, _md = merge_member_live([_ann], {"channel_key": "arale", "title": "t", "video_id": None, "url": "u"},
+                                     "2026-11-28T14:05:00Z")
+    assert _md == "created" and {i["id"]: i for i in _ml}[_ann["id"]]["state"] == "announced", _md
+    print("  플랫폼 간 합치기 없음 · end 뒤 start 는 같은 카드를 되살림")
     print("[OK] v5.0.0 인스타 라이브 — 판정 · 알림 파서 · 시작 · 방송 없음 머지")
 
     print("\nSUCCESS: xtweet self-test 통과")

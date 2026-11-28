@@ -255,6 +255,8 @@ def match_item(
     for item in items:
         if item.get("channel_key") != inc_channel:
             continue
+        if item.get("platform") != inc.get("platform"):
+            continue   # (v5.0.0) 인스타 예고와 YouTube 예고는 시각이 가까워도 다른 방송
 
         # video_id 매칭
         if inc_video_id and item.get("video_id") == inc_video_id:

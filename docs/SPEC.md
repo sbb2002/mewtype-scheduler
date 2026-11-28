@@ -1452,7 +1452,7 @@ Groq 비전(`vision.py`, `qwen/qwen3.8-27b`)이 이미지를 **읽지 못하면*
 - `igapi.py`(접수 서비스): `load_session`(env `IG_SESSION_JSON`) · `fetch_story(uid, session)` → `("ok"|"auth"|"error", json)` · 순수 `parse_broadcast`(active 만 방송으로 — stopped · hard_stop · interrupted · 없음 = None). 상수(STORY_URL · APP_ID · UA)는 0단계 실측 전 **미검증**.
 - 쓰기 잡 `ig_live`(`writers.py` → `_commit_ig_live`) · `xtweet.merge_ig_live(items, ck, event, at, now, via, url)`: start = 예고(±3h) 또는 live(실제 시작 ±4h)를 live 로, 없으면 새 항목 · 멱등. miss = live 의 `ig_miss` +1, 2회면 end(`set_state` + `mark_end`). `expires_at` = 시작 + 4h30m.
 - 상태가 바뀌면 `live_start` · `live_end` 종류로 DM — 명세 §3-5 의 `live` 는 `notify._LEVEL_KINDS` 에 없어 기존 종류로 대체.
-- FSM(`statemachine.derive`): 인스타 live 는 시작 +4h 뒤 end(`ig-maxlen→end`). `preview_build._supersedes` 는 인스타 예고를 제외한다 — 같은 시각 YouTube 실물이 떠도 지우지 않는다(2-b 와 absorb 둘 다 이 함수를 쓴다).
+- FSM(`statemachine.derive`): 인스타 live 는 시작 +4h 뒤 end(`ig-maxlen→end`). `preview_build._supersedes` 는 인스타 예고를 제외한다 — 같은 시각 YouTube 실물이 떠도 지우지 않는다(2-b 와 absorb 둘 다 이 함수를 쓴다). `preview.match_item` 은 `platform` 이 다르면 같은 방송으로 보지 않고, `merge_member_live` 3단계도 인스타 예고를 건너뛴다. `merge_ig_live` start 는 같은 멤버의 end 카드(실제 시작 ±4h)도 되살린다(늦은 알림 · 다시 보인 방송에 새 카드를 만들지 않게).
 - 운영 상태 ops `ig_state.json`: `session_bad_since` · `session_bad_dm_at`(하루 1번 DM) · `session_hash`(`IG_SESSION_JSON` 지문 — 바뀌면 만료 기록을 지운다). `last_check_at` 은 쓰지 않는다(쓰기 빈도 · 필요 없음).
 - 0단계 실측 `scripts/ig_probe.py`(로컬, 운영자 실행) 결과가 나오기 전까지 응답 모양 · 상수는 **미검증**.
 

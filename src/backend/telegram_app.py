@@ -4185,14 +4185,6 @@ def _ig_check_run(now: datetime, *, gh_factory=None, fetch=None) -> dict:
     if gh is None:
         return {"skipped": "no-gh"}
     now_iso = now.astimezone(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
-    sess_hash = hashlib.sha256(os.environ.get("IG_SESSION_JSON", "").encode("utf-8")).hexdigest()[:16]
-    st, st_sha = gh.read_json(_IG_STATE_PATH)
-    st = st or {}
-    if st.get("session_hash") != sess_hash:
-        st = {"session_hash": sess_hash, "session_bad_since": None, "session_bad_dm_at": None}
-    if st.get("session_bad_since"):
-        return {"skipped": "session-bad"}
-
     prev, _ = gh.read_json(_PREVIEW_PATH)
     chans = _load_channels_config().get("channels") or {}
     targets: dict[str, dict] = {}      # channel_key → {uid, handle, name, live}
@@ -4211,10 +4203,19 @@ def _ig_check_run(now: datetime, *, gh_factory=None, fetch=None) -> dict:
         elif st_it != "live":
             continue
         t = targets.setdefault(ck, {"uid": ig["user_id"], "handle": ig.get("handle"),
-                                    "name": (chans.get(ck) or {}).get("name_ko") or ck, "live": False})
+                                    "name": (chans.get(ck) or {}).get("name_ko") or ck, "live": False, "miss": 0})
         t["live"] = t["live"] or st_it == "live"
+        if st_it == "live":
+            t["miss"] = max(t["miss"], int(it.get("ig_miss") or 0))
     if not targets:
         return {"targets": 0}
+    sess_hash = hashlib.sha256(os.environ.get("IG_SESSION_JSON", "").encode("utf-8")).hexdigest()[:16]
+    st, st_sha = gh.read_json(_IG_STATE_PATH)
+    st = st or {}
+    if st.get("session_hash") != sess_hash:
+        st = {"session_hash": sess_hash, "session_bad_since": None, "session_bad_dm_at": None}
+    if st.get("session_bad_since"):
+        return {"skipped": "session-bad"}
 
     out = {"checked": [], "calls": 0}
     for ck, t in targets.items():
@@ -4236,7 +4237,7 @@ def _ig_check_run(now: datetime, *, gh_factory=None, fetch=None) -> dict:
             out["checked"].append({"ck": ck, "status": "error"})
             continue
         parsed = igapi.parse_broadcast(js)
-        if parsed and not t["live"]:
+        if parsed and (not t["live"] or t["miss"]):   # miss 가 쌓인 뒤 다시 보이면 start 로 ig_miss 를 0 으로
             ev, at = "start", parsed.get("published_at") or now_iso
         elif not parsed and t["live"]:
             ev, at = "miss", now_iso

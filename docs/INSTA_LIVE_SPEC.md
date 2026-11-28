@@ -99,11 +99,12 @@ ops 브랜치(`storage.OPS_PATHS` 에 추가) `ig_state.json`:
 - `start`: 대상이 있으면 → `live`(이미 live 면 그대로), `actual_start` 없으면 `at`, `ig_miss = 0`, `expires_at = actual_start + 4h30m`. `preview.mark_end` 로 끝난 시각 지움.
   대상이 없으면 새 항목(`make_item`, `state: live`, `source: "ig-notif"` 또는 `"ig-check"`, `platform: instagram`, `url` = 프로필, `scheduled_start = actual_start = at`, `search_checked: true`).
 - `miss`: 대상이 `live` 일 때만 `ig_miss += 1`; 2 이상이면 `end`(`preview.set_state` + `preview.mark_end`). announced/watching 이면 아무것도 안 함.
-- 상태가 바뀌면 기존 방식대로 모니터 이벤트 · 운영자 DM(「📸 아라레 인스타 라이브 시작 / 종료」, `_auto_dm(gh, "live", …)` — `notify._LEVEL_KINDS` 에 `live` 는 있다(확인함). 종료 DM 도 같은 `live` 종류로 보낸다(새 레벨을 만들지 않는다).
+- 상태가 바뀌면 기존 방식대로 모니터 이벤트 · 운영자 DM(「📸 아라레 인스타 라이브 시작 / 종료」, `_auto_dm(gh, "live_start", …)` · `_auto_dm(gh, "live_end", …)` — `notify._LEVEL_KINDS` 의 기존 종류(정정 2026-11-29: 처음엔 `live` 라고 적었으나 그런 종류는 없다). 새 레벨을 만들지 않는다.
 - self-test: 예고 → start → live, start 두 번(멱등), miss 1회(유지) · 2회(end), 예고 없이 start(새 항목), 다른 멤버 · YouTube 항목은 안 건드림.
 
 ### 3-6. FSM · 재구성 (`statemachine.py` · `preview_build.py`)
 - `statemachine.derive`: `live` 이고 `item.get("platform") == "instagram"` 이고 `actual_start` 가 4시간 넘게 지났으면 → `end`(로그 `ig-maxlen→end`). 나머지 규칙은 그대로(인스타 예고는 `search_checked: true` 라 규칙 11 검색 신호가 안 나고, 규칙 12 로 시작+1시간 out).
+- **플랫폼이 다르면 같은 방송으로 합치지 않는다**(검수 때 추가): `preview.match_item`(개인 예고 머지)은 `platform` 이 다르면 건너뛰고, `xtweet.merge_member_live` 3단계(YouTube 회원 라이브 알림의 자리표시 승격)는 인스타 예고를 건너뛴다.
 - `preview_build` 2-b(video_id 없는 자리표시)의 **supersede 판정에서 인스타 예고는 제외**(`host == "group"` 예외 옆에 `platform == "instagram"`) — 같은 시각에 YouTube 방송이 떠도 인스타 카드가 지워지지 않게.
 - `handlers._scheduled_wake_times` 는 그대로(시작+1h out 판정 시각만 잡힌다 — `search_checked: true`).
 - self-test: statemachine 에 인스타 4시간 규칙 1건, preview_build 에 「인스타 예고 + 같은 채널 ±45분 YouTube 실물 → 인스타 예고 살아남음」 1건.
