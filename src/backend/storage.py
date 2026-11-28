@@ -26,7 +26,8 @@ OPS_PATHS = frozenset({"control.json", "admin_state.json",
                        "group_pending.json",    # (v4a) 그룹 영상 참여 멤버 확인 대기 — 운영 상태
                        "video_releases.json",   # (v4a) 방송 카드로 올리지 않은 프리미어(녹화 영상) 기록
                        "llm_actions.json",
-                       "ocr_pending.json"})     # (v4.5.9) 이미지 판독 대기 · Cloud Vision 월 사용량     # (v4a) LLM 판단 기록 · 되돌리기  # (v4a) 방송 카드로 올리지 않은 프리미어(녹화 영상) 기록   # (v4a) 그룹 영상 참여 멤버 확인 대기 — 운영 상태
+                       "ocr_pending.json",
+                       "ig_state.json"})       # (v5.0.0) 인스타 세션 만료 기록 · 세션 값 지문 — 운영 상태     # (v4.5.9) 이미지 판독 대기 · Cloud Vision 월 사용량     # (v4a) LLM 판단 기록 · 되돌리기  # (v4a) 방송 카드로 올리지 않은 프리미어(녹화 영상) 기록   # (v4a) 그룹 영상 참여 멤버 확인 대기 — 운영 상태
 
 # (핫픽스 archive-split) 이 접두사로 시작하는 경로도 ops — LLM 판단 기록 일자 파일(llm_actions/YYYY-MM-DD.json)
 OPS_PREFIXES = ("llm_actions/",)
@@ -144,6 +145,8 @@ if __name__ == "__main__":
         s.write_json("control.json", {"paused": False}, prev_sha=None, message="t")
         assert os.path.exists(os.path.join(d, "data", "preview.json"))
         assert os.path.exists(os.path.join(d, "ops", "control.json")), "control.json 은 ops 로"
+        s.write_json("ig_state.json", {"session_bad_since": None}, prev_sha=None, message="t")
+        assert os.path.exists(os.path.join(d, "ops", "ig_state.json")) and not os.path.exists(os.path.join(d, "data", "ig_state.json")), "ig_state.json 은 ops 로(v5.0.0)"
         assert not os.path.exists(os.path.join(d, "data", "control.json"))
         assert s.read_json("control.json")[0] == {"paused": False}
         s.write_json("llm_actions/2026-10-01.json", {"items": []}, prev_sha=None, message="t")

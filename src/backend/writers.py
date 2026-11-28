@@ -110,6 +110,11 @@ def _registry() -> dict[str, Callable[[GitHubStore, dict], Any]]:
             gh, a["op"], a["now_iso"], entry=a.get("entry"), item_id=a.get("item_id"), patch=a.get("patch"),
             n=int(a.get("n") or 0), cap=a.get("cap"),
         ),
+        # (v5.0.0) 인스타 라이브 — 알림 시작 · 확인 시작/방송 없음 (preview.json)
+        "ig_live": lambda gh, a: t._commit_ig_live(
+            gh, a["channel_key"], a["event"], a["at"], a["now_iso"],
+            via=a.get("via") or "ig_check", url=a.get("url"),
+        ),
     }
 
 
@@ -136,7 +141,7 @@ if __name__ == "__main__":
         "tweet_del_commit", "tweet_edit_commit", "url_confirmed_commit", "yt_member_live_commit", "undo_restore",
         "apply_preview_edit", "ingest_queue_push", "ingest_queue_drain", "group_pending", "video_release", "llm_action",
         "apply_banner", "banner_sweep", "banner_edit_commit", "banner_del_commit", "song_edit", "song_push",
-        "ocr_pending", "cancel_broadcast",
+        "ocr_pending", "cancel_broadcast", "ig_live",
     }
     missing = expected - set(reg)
     assert not missing, f"registry missing kinds: {missing}"
