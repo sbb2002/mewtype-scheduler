@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import contextvars
 import copy
+import hashlib
 import html
 import json
 import logging
@@ -108,6 +109,7 @@ from . import songs                        # (v4.2.0) 곡 목록 관리 · 신�
 from . import storage                      # (v4a) store 팩토리 — 로컬/깃허브 + ops 라우팅
 from . import archive_rotate                # (archive-split) 보관함 정리 — 소식 보관 색인 · LLM 판단 보존 기간
 from . import flowtrace                    # (v4a) 흐름 기록(관리 페이지 작업 탭) — 로컬 전용
+from . import igapi                        # (v5.0.0) 인스타 확인 — Instagram 비공식 API (세션 · 스토리 조회)
 from .control import (
     LOG_LEVELS,
     default_control,
@@ -947,12 +949,14 @@ def _upstream_event_fields(source: str, sender: str, body: dict, code: int) -> d
         route = f"회원 방송 시작 · {b['member_live']} ({b.get('mode', '')})"
     elif b.get("public_relay"):
         route = f"유튜브 {b['public_relay']}" + (" → 즉시 확인 예약" if b.get("woken") else "")
+    elif b.get("ig"):
+        route = f"인스타 라이브 시작 · {b['ig']} ({b.get('mode', '')})"
     elif b.get("ignored"):
         route = "무시(반영 대상 아님)" + (f" · {b['ignored']}" if isinstance(b["ignored"], str) else "")
     else:
         route = "처리됨"
     return {
-        "source": "yt" if source == "yt" else "x",
+        "source": source if source in ("yt", "ig") else "x",
         "who": (sender or "")[:60],
         "detail": route,
         "result": RESULT_ERR if (code >= 400 or b.get("ok") is False) else RESULT_OK,
@@ -1959,7 +1963,7 @@ def _notice_already_seen(parsed: dict, gh) -> bool:
 
 
 def _prepare_notice(raw: str, now_iso: str, *, tag=None, title=None, gh=None, timing: str = "gate",
-                    categories: list | None = None) -> dict | None:
+                    categories: list | None = None, src_handle: str | None = None) -> dict | None:
     """(WP-3a) 소식 준비 (제어 채널에서 실행).
 
     외부 호출(비전 OCR·LLM) + 중복판정까지 한 뒤 결과를 반환.
@@ -1981,6 +1985,8 @@ def _prepare_notice(raw: str, now_iso: str, *, tag=None, title=None, gh=None, ti
     _gh = _game_account_handle(title)
     if _gh:
         parsed["src_handle"] = "@" + _gh
+    elif src_handle:                      # (v5.0.0) 개인 트윗 소식 — 출처는 그 멤버 handle(기본값 공식 계정 아님)
+        parsed["src_handle"] = src_handle
 
     # 0. (v4.6.2) 시점 판정 — 지난 일의 소감 · 보고는 소식으로 올리지 않는다(LLM 판정, 올릴지는 코드). 제목 · 번역 LLM 보다 먼저.
     #    이미 본 트윗(활성 · 보관 소식의 seen_ids)이면 부르지 않는다 — 커밋에서 어차피 「dup」 으로 끝난다(같은 글이 다시 와도 Groq 를 안 쓰게).
@@ -4071,6 +4077,183 @@ def _handle_yt_relay(payload) -> tuple[dict, int]:
     )
 
 
+# ── (v5.0.0, 명세 docs/INSTA_LIVE_SPEC.md §3-3 · §3-4 · §3-5) 인스타 라이브 ─────────────────────────────────
+# 알림(source=ig) · 확인(/gap-check 안) 두 경로가 같은 쓰기 잡 `ig_live` 로 preview.json 을 바꾼다.
+_IG_STATE_PATH = "ig_state.json"        # ops — 세션 만료 기록(session_bad_since · session_bad_dm_at) · 세션 값 지문(session_hash)
+
+
+def _ig_dt(iso: str | None) -> datetime | None:
+    try:
+        return datetime.fromisoformat((iso or "").replace("Z", "+00:00"))
+    except ValueError:
+        return None
+
+
+def _commit_ig_live(gh, channel_key: str, event: str, at: str, now_iso: str, *,
+                    via: str = "ig_check", url: str | None = None) -> dict:
+    """(v5.0.0) 인스타 시작(start) · 방송 없음(miss) → preview.json 반영 (백엔드 잡 `ig_live`).
+
+    반환: {"changed": bool, "mode": str, "error": bool}. 상태가 바뀐 인스타 항목마다 기존 알림 종류로 DM
+    (시작 = live_start · 종료 = live_end — notify._LEVEL_KINDS 에 `live` 는 없다).
+    """
+    name = ((_load_channels_config().get("channels") or {}).get(channel_key) or {}).get("name_ko") or channel_key
+    try:
+        for attempt in (1, 2):
+            prev, sha = gh.read_json(_PREVIEW_PATH)
+            prev = prev or {"items": []}
+            prev_items = prev.get("items", []) or []
+            items, changed = xtweet.merge_ig_live(prev_items, channel_key, event, at, now_iso, via=via, url=url)
+            if not changed:
+                return {"changed": False, "mode": "noop", "error": False}
+            merged = dict(prev)
+            merged["items"] = items
+            merged["generated_at"] = now_iso
+            try:
+                _, new_sha = gh.write_json(_PREVIEW_PATH, merged, prev_sha=sha,
+                                           message=f"data: ig live {channel_key} {event} {now_iso}")
+                break
+            except ConflictError:
+                if attempt == 2:
+                    raise
+                log.info("인스타 라이브: preview.json 충돌 — 재시도")
+    except Exception:
+        log.exception("인스타 라이브 반영 실패")
+        _log_event_safe(gh, now_iso, "relay", RESULT_ERR, no_bus=True, who=channel_key,
+                        detail="mode: ig-live write 실패", via=via)
+        return {"changed": False, "mode": "error", "error": True}
+
+    _save_undo(gh, action=f"인스타 라이브 {channel_key} ({event})", prev_content=prev or {},
+               new_sha=new_sha, now_iso=now_iso)
+    _log_event_safe(gh, now_iso, "relay", RESULT_OK, who=channel_key,
+                    detail=f"mode: ig-live {event}", via=via)
+    _log_preview_diff(gh, prev_items, items, now_iso)
+
+    before = {i.get("id"): i.get("state") for i in prev_items if i.get("platform") == "instagram"}
+    for it in items:
+        if it.get("platform") != "instagram" or it.get("channel_key") != channel_key:
+            continue
+        if before.get(it.get("id")) == it.get("state"):
+            continue
+        if it.get("state") == "live":
+            _auto_dm(gh, "live_start", f"📸 <b>{html.escape(name)}</b> 인스타 라이브 시작"
+                     + (f"\n{html.escape(it['url'])}" if it.get("url") else ""))
+        elif it.get("state") == "end":
+            _auto_dm(gh, "live_end", f"📸 <b>{html.escape(name)}</b> 인스타 라이브 종료")
+    return {"changed": True, "mode": event, "error": False}
+
+
+def _handle_ig_relay(payload) -> tuple[dict, int]:
+    """(v5.0.0, §3-3) 인스타 알림(`source=ig`). 멤버 handle + 라이브 시작 문구면 ig_live(start) 잡을 낸다. 나머지는 200 무시.
+    원문은 알림 종류와 무관하게 먼저 보존한다(0단계 전엔 실제 알림 문구를 모른다)."""
+    if xtweet is None:
+        return {"ok": True, "ignored": "unavailable"}, 200
+    title = (payload.get("title") or "").strip()
+    text = (payload.get("text") or "").strip()
+    now_iso = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+    _preserve_raw("ig_notif", f"{title}\n{text}", {"title": title, "tag": (payload.get("tag") or "").strip()}, now_iso)
+    channels_cfg = _load_channels_config()
+    ck = xtweet.parse_ig_notif(title, text, channels_cfg)
+    if ck is None:
+        flowtrace.mark("알림 해석", "done", "인스타 라이브 시작 아님 — 무시")
+        return {"ok": True, "ignored": True}, 200
+    flowtrace.mark("알림 해석", "done", f"인스타 라이브 시작 · {ck}")
+    name = ((channels_cfg.get("channels") or {}).get(ck) or {}).get("name_ko") or ck
+    try:
+        res = writeclient.call_write("ig_live", gh=_make_gh(), channel_key=ck, event="start", at=now_iso,
+                                     now_iso=now_iso, via="ig_notif", label=f"{name} 인스타")
+    except Exception as e:  # noqa: BLE001
+        log.exception("인스타 알림 /write 실패")
+        return {"ok": False, "error": str(e)[:200]}, 200
+    return {"ok": True, "ig": ck, "mode": res.get("mode")}, 200
+
+
+def _ig_check_run(now: datetime, *, gh_factory=None, fetch=None) -> dict:
+    """(v5.0.0, §3-4) 인스타 확인 — 접수 서비스 /gap-check(매분)가 부른다. 짝수 분에만 돈다(2분 간격).
+
+    대상 = preview 의 인스타 항목 중 live, 또는 announced·watching 이면서 예정 10분 전 ~ 1시간 안인 것.
+    대상 멤버(channels.json instagram.user_id 가 있는 멤버)마다 스토리 조회 1회. 대상이 없으면 외부 호출 0.
+    세션 만료(auth)는 ops ig_state 에 적고 하루 1번만 DM. IG_SESSION_JSON 값이 바뀌면 만료 기록을 지운다.
+    """
+    if igapi is None or xtweet is None:
+        return {"skipped": "unavailable"}
+    if now.minute % 2:
+        return {"skipped": "odd-minute"}
+    session = igapi.load_session()
+    if session is None:
+        return {"skipped": "no-session"}
+    gh = (gh_factory or _make_gh)()
+    if gh is None:
+        return {"skipped": "no-gh"}
+    now_iso = now.astimezone(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+    sess_hash = hashlib.sha256(os.environ.get("IG_SESSION_JSON", "").encode("utf-8")).hexdigest()[:16]
+    st, st_sha = gh.read_json(_IG_STATE_PATH)
+    st = st or {}
+    if st.get("session_hash") != sess_hash:
+        st = {"session_hash": sess_hash, "session_bad_since": None, "session_bad_dm_at": None}
+    if st.get("session_bad_since"):
+        return {"skipped": "session-bad"}
+
+    prev, _ = gh.read_json(_PREVIEW_PATH)
+    chans = _load_channels_config().get("channels") or {}
+    targets: dict[str, dict] = {}      # channel_key → {uid, handle, name, live}
+    for it in (prev or {}).get("items") or []:
+        if it.get("platform") != "instagram":
+            continue
+        ck = it.get("channel_key")
+        ig = (chans.get(ck) or {}).get("instagram") or {}
+        if not ig.get("user_id"):
+            continue
+        st_it = it.get("state")
+        if st_it == "announced" or st_it == "watching":
+            ss = _ig_dt(it.get("scheduled_start"))
+            if ss is None or not (-600 <= (now - ss).total_seconds() <= 3600):
+                continue
+        elif st_it != "live":
+            continue
+        t = targets.setdefault(ck, {"uid": ig["user_id"], "handle": ig.get("handle"),
+                                    "name": (chans.get(ck) or {}).get("name_ko") or ck, "live": False})
+        t["live"] = t["live"] or st_it == "live"
+    if not targets:
+        return {"targets": 0}
+
+    out = {"checked": [], "calls": 0}
+    for ck, t in targets.items():
+        status, js = (fetch or igapi.fetch_story)(t["uid"], session)
+        out["calls"] += 1
+        if status == "auth":
+            st["session_bad_since"] = now_iso
+            last_dm = _ig_dt(st.get("session_bad_dm_at"))
+            if last_dm is None or (now - last_dm).total_seconds() >= 86400:
+                _send_telegram("📸 인스타 세션 만료 — 새 세션을 Secret IG_SESSION_JSON 에 넣어 주세요 (인스타 확인이 멈춥니다)")
+                st["session_bad_dm_at"] = now_iso
+            try:
+                gh.write_json(_IG_STATE_PATH, st, prev_sha=st_sha, message=f"ops: ig session bad {now_iso}")
+            except Exception:  # noqa: BLE001
+                log.warning("ig_state 기록 실패(세션 만료)", exc_info=True)
+            out["session"] = "auth"
+            break
+        if status != "ok":
+            out["checked"].append({"ck": ck, "status": "error"})
+            continue
+        parsed = igapi.parse_broadcast(js)
+        if parsed and not t["live"]:
+            ev, at = "start", parsed.get("published_at") or now_iso
+        elif not parsed and t["live"]:
+            ev, at = "miss", now_iso
+        else:
+            out["checked"].append({"ck": ck, "status": "same"})
+            continue
+        url = f"https://www.instagram.com/{t['handle']}" if t.get("handle") else None
+        try:
+            res = writeclient.call_write("ig_live", gh=gh, channel_key=ck, event=ev, at=at, now_iso=now_iso,
+                                         via="ig_check", url=url, label=f"{t['name']} 인스타")
+            out["checked"].append({"ck": ck, "event": ev, "mode": res.get("mode")})
+        except Exception:  # noqa: BLE001
+            log.exception("인스타 확인 /write 실패 ck=%s", ck)
+            out["checked"].append({"ck": ck, "event": ev, "status": "write-error"})
+    return out
+
+
 def _preserve_raw(kind: str, raw: str, meta: dict, now_iso: str) -> None:
     """(v4a D19) 스케줄 관련 트윗 원문 보존 → raw store(`raw/YYYY-MM-DD.jsonl`). 실패해도 흐름 무영향.
 
@@ -4932,7 +5115,7 @@ def _maybe_url_confirmed_schedule(gh, raw: str, channel_key: str, now_iso: str,
     return True
 
 
-def _maybe_nonyt_url_notice(gh, raw: str, tag: str | None, now_iso: str) -> bool:
+def _maybe_nonyt_url_notice(gh, raw: str, tag: str | None, now_iso: str, *, src_handle: str | None = None) -> bool:
     """(v3.6) 유튜브 URL은 없지만 다른 완결 URL(bilibili 등)이 있으면 소식(notice)으로 이관.
 
     이런 URL은 `videos.list` 로 라이브/종료를 확인할 방법이 없어 preview 로 추적 못
@@ -4959,7 +5142,7 @@ def _maybe_nonyt_url_notice(gh, raw: str, tag: str | None, now_iso: str) -> bool
 
     try:
         # 준비 단계: 파싱 + LLM + 중복판정
-        prepared = _prepare_notice(raw, now_iso, tag=tag, gh=gh)
+        prepared = _prepare_notice(raw, now_iso, tag=tag, gh=gh, src_handle=src_handle)
         if prepared is None:
             log.info("비유튜브 URL → 소식 경로: none (파싱 실패)")
             return True
@@ -5016,7 +5199,8 @@ def _maybe_personal_schedule(raw: str, *, tag: str | None, channel_key: str,
                                      quote=quote, tag=tag):
         _preserve_raw("personal_schedule_url", raw, {"channel_key": channel_key, "tag": tag}, now_iso)
         return   # 유튜브 URL 이 있었음(raw 또는 quote) — 반영/스킵 여부와 무관하게 아래로 안 넘어감
-    if _maybe_nonyt_url_notice(gh, raw, tag, now_iso):
+    # (v5.0.0) 인스타 라이브 원문은 소식으로 빼지 않고 아래 텍스트 예고 경로로 간다(preview 에 인스타 예고)
+    if not xtweet.is_ig_live_text(raw) and _maybe_nonyt_url_notice(gh, raw, tag, now_iso, src_handle=f"@{handle}"):
         return   # 비유튜브 URL 이 있었음 — 소식 경로가 처리(등록/스킵 모두 포함)
 
     try:
@@ -5027,6 +5211,9 @@ def _maybe_personal_schedule(raw: str, *, tag: str | None, channel_key: str,
         return
     if not row:
         return
+    if row.get("platform") == "instagram" and not row.get("url"):   # (v5.0.0) 원문에 인스타 URL 이 없으면 멤버 프로필
+        _ig_h = (channels_cfg.get("channels", {}).get(channel_key, {}).get("instagram") or {}).get("handle")
+        row["url"] = f"https://www.instagram.com/{_ig_h}" if _ig_h else None
     # (v4.0.7) 예고 시각이 없는 텍스트 예고(URL 도 없음)는 올리지 않는다 — 날짜만 있는 글은 후기·공연 안내
     # 오탐이 많았고(09-29 미야코 「10/11は #バンドリ13thライブ」), 영상이 없어 라이브 추적도 못 한다.
     if row.get("time_tbd"):
@@ -7726,10 +7913,11 @@ if _FLASK_AVAILABLE:
         # 바디 캐시(get_data)는 아래 원래 자리보다 먼저 해도 같다(form 파싱 전이기만 하면 됨).
         request.get_data(cache=True, parse_form_data=False, as_text=True)
         _ft_payload = request.form if request.form else (request.get_json(silent=True) or {})
-        _ft_yt = (_ft_payload.get("source") or "").strip() == "yt"
+        _ft_src = (_ft_payload.get("source") or "").strip()
         _ft_title = (_ft_payload.get("title") or "").strip()
         _ft_text = (_ft_payload.get("text") or "").strip().replace("\n", " ")
-        flowtrace.start("yt" if _ft_yt else "x", "YouTube 알림" if _ft_yt else "X 알림",
+        flowtrace.start(_ft_src if _ft_src in ("yt", "ig") else "x",
+                        {"yt": "YouTube 알림", "ig": "인스타 알림"}.get(_ft_src, "X 알림"),
                         " · ".join(x for x in (_ft_title, _ft_text[:60]) if x), via=request.remote_addr)
 
         secret = os.environ.get("INGEST_SECRET", "").strip()
@@ -7753,6 +7941,9 @@ if _FLASK_AVAILABLE:
         # (v3.7.3) 유튜브 앱 알림 중계(`source=yt`)는 트윗 파이프라인이 아니라 별도 처리.
         if (payload.get("source") or "").strip() == "yt":
             body, code = _handle_yt_relay(payload)
+            return jsonify(body), code
+        if (payload.get("source") or "").strip() == "ig":       # (v5.0.0) 인스타 알림 — 라이브 시작만 반영
+            body, code = _handle_ig_relay(payload)
             return jsonify(body), code
         raw = (payload.get("text") or "").strip()
         title = (payload.get("title") or "").strip()      # (v2.3.x) nx["android.title"] — 게시자 표시 이름
@@ -8138,6 +8329,10 @@ if _FLASK_AVAILABLE:
         except Exception as e:  # noqa: BLE001
             log.exception("gap-check 실패")
             res = {"error": str(e)[:200]}
+        try:                                    # (v5.0.0) 인스타 확인 — 상시 조사 결과와 따로 실패한다
+            _ig_check_run(datetime.now(timezone.utc))
+        except Exception:  # noqa: BLE001
+            log.exception("인스타 확인 실패")
         return jsonify(res), 200
 
     @app.post("/gap-fill")
@@ -10923,6 +11118,122 @@ if __name__ == "__main__":
             print("  V1-B 12: /gap-check · /gap-fill 토큰 없음 · 설정 없음 → 403, 조회 · 쓰기 0")
         globals()["_log_event_safe"] = _saved_ev_b
         print("[OK] (상시 조사 · 보충 작업 · 되살리기) V1-B 3~21 중 프론트 제외 항목 self-test 통과")
+
+    # ── (v5.0.0) 인스타 라이브 — 커밋 · 알림 · 확인 · 개인 예고 경로 (가짜 저장소 · 가짜 스토리 응답 · 네트워크 없음) ──
+    if xtweet is not None and igapi is not None:
+        _ig_cfg = {"channels": {
+            "arale": {"name_ko": "나카마치 아라레", "instagram": {"handle": "arale_yumemita", "user_id": "4242"}},
+            "yuno": {"name_ko": "센고쿠 유노", "instagram": {"handle": "yuno_yumemita", "user_id": None}},
+        }}
+        _ig_bak = {"cfg": _load_channels_config, "gh": _make_gh, "rv": _review_forced}
+        _ig_env = os.environ.get("IG_SESSION_JSON")
+        globals()["_load_channels_config"] = lambda: _ig_cfg
+        try:
+            # 1) 예고 → 시작 → 시작 재도착(멱등) → 방송 없음 1회(유지) → 2회(end)
+            _g = _FakeGH()
+            _g.store["preview.json"] = {"items": [preview_mod.make_item(
+                channel_key="arale", state="announced", source="personal", now_iso="2026-11-28T13:00:00Z",
+                platform="instagram", search_checked=True, ig_miss=0, scheduled_start="2026-11-28T14:00:00Z",
+                url="https://www.instagram.com/arale_yumemita")]}
+            _r = _commit_ig_live(_g, "arale", "start", "2026-11-28T14:05:00Z", "2026-11-28T14:05:00Z", via="ig_notif")
+            assert _r == {"changed": True, "mode": "start", "error": False}, _r
+            assert _g.store["preview.json"]["items"][0]["state"] == "live"
+            assert _commit_ig_live(_g, "arale", "start", "2026-11-28T14:06:00Z", "2026-11-28T14:06:00Z")["changed"] is False
+            assert _commit_ig_live(_g, "arale", "miss", "2026-11-28T15:00:00Z", "2026-11-28T15:00:00Z")["changed"] is True
+            _it = _g.store["preview.json"]["items"][0]
+            assert _it["state"] == "live" and _it["ig_miss"] == 1, _it
+            assert _commit_ig_live(_g, "arale", "miss", "2026-11-28T15:02:00Z", "2026-11-28T15:02:00Z")["changed"] is True
+            _it = _g.store["preview.json"]["items"][0]
+            assert _it["state"] == "end" and _it["actual_end"] == "2026-11-28T15:02:00Z", _it
+            print("[OK] _commit_ig_live: 예고 → start → start 재도착 멱등 → miss 1회 유지 → miss 2회 end (DM 종류 live_start · live_end)")
+
+            # 2) 인스타 알림 → 멤버 handle + 시작 문구면 ig_live(start) 잡 → 새 항목(ig-notif 가 아니라 예고 승격)
+            _g2 = _FakeGH()
+            _g2.store["preview.json"] = {"items": []}
+            globals()["_make_gh"] = lambda: _g2
+            _b, _c = _handle_ig_relay({"source": "ig", "title": "arale_yumemita",
+                                       "text": "arale_yumemita がライブ動画を開始しました"})
+            assert _c == 200 and _b == {"ok": True, "ig": "arale", "mode": "start"}, (_b, _c)
+            _it = _g2.store["preview.json"]["items"][0]
+            assert _it["platform"] == "instagram" and _it["state"] == "live" and _it["source"] == "ig-notif", _it
+            _b2, _c2 = _handle_ig_relay({"source": "ig", "title": "arale_yumemita", "text": "新しい投稿があります"})
+            assert _c2 == 200 and _b2 == {"ok": True, "ignored": True}, _b2
+            assert len(_g2.store["preview.json"]["items"]) == 1, "시작 문구 없는 알림은 아무것도 안 바꾼다"
+            print("[OK] _handle_ig_relay: 시작 문구 + 멤버 handle → ig_live start 잡 · 게시물 알림은 무시(원문 보존 전제)")
+
+            # 3) 상시 조사 안 인스타 확인 — 홀수 분 무시 · 방송 발견 → 라이브 · 같은 상태 재확인 → 호출만 · 방송 없음 → miss
+            _g3 = _FakeGH()
+            _g3.store["preview.json"] = {"items": [preview_mod.make_item(
+                channel_key="arale", state="announced", source="personal", now_iso="2026-11-28T13:00:00Z",
+                platform="instagram", search_checked=True, ig_miss=0, scheduled_start="2026-11-28T14:00:00Z",
+                url="https://www.instagram.com/arale_yumemita")]}
+            _g3.store["ig_state.json"] = {"session_hash": None}
+            _gh_factory = lambda: _g3
+            _started = int(datetime(2026, 11, 28, 14, 5, tzinfo=timezone.utc).timestamp())
+            _bc = {"broadcast": {"id": 77, "broadcast_status": "active", "published_time": _started}}
+            os.environ["IG_SESSION_JSON"] = '{"sessionid": "test-session"}'
+            assert _ig_check_run(datetime(2026, 11, 28, 14, 7, tzinfo=timezone.utc), gh_factory=_gh_factory,
+                                 fetch=lambda uid, s: ("ok", _bc)) == {"skipped": "odd-minute"}
+            _o = _ig_check_run(datetime(2026, 11, 28, 14, 6, tzinfo=timezone.utc), gh_factory=_gh_factory,
+                               fetch=lambda uid, s: ("ok", _bc))
+            assert _o["calls"] == 1 and _o["checked"][0]["event"] == "start", _o
+            _it = _g3.store["preview.json"]["items"][0]
+            assert _it["state"] == "live" and _it["actual_start"] == "2026-11-28T14:05:00Z", _it
+            _o2 = _ig_check_run(datetime(2026, 11, 28, 14, 8, tzinfo=timezone.utc), gh_factory=_gh_factory,
+                                fetch=lambda uid, s: ("ok", _bc))
+            assert _o2["checked"][0]["status"] == "same", _o2
+            _o3 = _ig_check_run(datetime(2026, 11, 28, 14, 10, tzinfo=timezone.utc), gh_factory=_gh_factory,
+                                fetch=lambda uid, s: ("ok", {}))
+            assert _o3["checked"][0]["event"] == "miss" and _g3.store["preview.json"]["items"][0]["ig_miss"] == 1
+            print("[OK] _ig_check_run: 홀수 분 무시 · 방송 발견 → live · 같은 상태 → 호출 없음 · 방송 없음 → miss")
+
+            # 4) 세션 만료 → ig_state 기록, 다음 실행은 외부 호출 없이 끝 · 대상 없으면 외부 호출 0
+            _o4 = _ig_check_run(datetime(2026, 11, 28, 14, 12, tzinfo=timezone.utc), gh_factory=_gh_factory,
+                                fetch=lambda uid, s: ("auth", None))
+            assert _o4.get("session") == "auth" and _g3.store["ig_state.json"]["session_bad_since"], _o4
+            _calls = []
+            _o5 = _ig_check_run(datetime(2026, 11, 28, 14, 14, tzinfo=timezone.utc), gh_factory=_gh_factory,
+                                fetch=lambda uid, s: _calls.append(uid) or ("ok", {}))
+            assert _o5 == {"skipped": "session-bad"} and not _calls, (_o5, _calls)
+            os.environ["IG_SESSION_JSON"] = '{"sessionid": "new-session"}'     # 새 세션을 넣으면 만료 기록이 지워진다
+            _o6 = _ig_check_run(datetime(2026, 11, 28, 14, 16, tzinfo=timezone.utc), gh_factory=_gh_factory,
+                                fetch=lambda uid, s: ("ok", {}))
+            assert _o6.get("calls") == 1, _o6
+            _g4 = _FakeGH()
+            _g4.store["preview.json"] = {"items": []}
+            assert _ig_check_run(datetime(2026, 11, 28, 14, 18, tzinfo=timezone.utc), gh_factory=lambda: _g4,
+                                 fetch=lambda uid, s: _calls.append(uid) or ("ok", {})) == {"targets": 0}
+            print("[OK] _ig_check_run: 세션 만료 기록 · 만료 중 호출 0 · 세션 값 변경 시 재개 · 대상 없으면 호출 0")
+
+            # 5) 인스타 예고 원문 → 개인 예고 경로가 인스타 항목으로 올린다(소식 경로 안 탄다 · 프로필 URL 보충)
+            _g5 = _FakeGH()
+            _g5.store["preview.json"] = {"items": []}
+            globals()["_make_gh"] = lambda: _g5
+            globals()["_review_forced"] = lambda key, default=None: True if key == "own" else default
+            _maybe_personal_schedule(
+                "本日23:00〜✨️\nちょとだけはなす！ｲﾝｽﾀﾗｰｲﾌﾞ✨️\n\nhttps://www.instagram.com/arale_yumemita",
+                tag=None, channel_key="arale", name="나카마치 아라레", handle="arale_yumemita",
+                now_iso="2026-11-28T13:00:00Z",
+            )
+            _pv = _g5.store.get("preview.json") or {}
+            _ig_items = [i for i in _pv.get("items", []) if i.get("platform") == "instagram"]
+            assert len(_ig_items) == 1 and _ig_items[0]["channel_key"] == "arale", _pv
+            assert _ig_items[0]["url"] == "https://www.instagram.com/arale_yumemita", _ig_items[0]
+            assert not any(k.startswith("notices") for k in _g5.store if _g5.store[k]), "소식 경로로 빠지지 않는다"
+            print("[OK] _maybe_personal_schedule: 인스타 예고 원문 → preview 인스타 예고(URL 있음) · 소식으로 안 빠짐")
+
+            # 6) 업스트림 기록 라벨 — 인스타 알림은 source=ig · 「인스타 라이브 시작」
+            _uf = _upstream_event_fields("ig", "arale_yumemita", {"ok": True, "ig": "arale", "mode": "start"}, 200)
+            assert _uf["source"] == "ig" and "인스타 라이브 시작" in _uf["detail"], _uf
+            print("[OK] _upstream_event_fields: source=ig · 「인스타 라이브 시작」 상세")
+        finally:
+            globals()["_load_channels_config"] = _ig_bak["cfg"]
+            globals()["_make_gh"] = _ig_bak["gh"]
+            globals()["_review_forced"] = _ig_bak["rv"]
+            if _ig_env is None:
+                os.environ.pop("IG_SESSION_JSON", None)
+            else:
+                os.environ["IG_SESSION_JSON"] = _ig_env
 
     print(chr(10) + "=" * 60)
     print("SUCCESS: telegram_app v3 smoke test 통과")
