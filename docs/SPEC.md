@@ -186,6 +186,9 @@ config/channels.json   # 채널 단일 소스 — channel_order(5인) · channel
                                            //   시각 미정 예고는 안 넘김. preview_build._carry_collab 이 채운다. 프론트 king.js 의 지각 기준(약속 시각)
 
       "assumed_live": false,               // video_id 없이 scheduled_start 지남 → 프론트 "방송 중(추정)"
+      "platform": "instagram",             // (v5.0.0, 선택) 인스타 라이브 예고만 — 보드 「인스타」 태그 · 링크 = 인스타 프로필(url). 없으면 YouTube. 넘긴 경우에만 키가 있다
+      "search_checked": true,              // (v5.0.0, 선택) 인스타 예고는 true — 시작+2분 search.list 를 하지 않는다(FSM 규칙 11 재사용)
+      "ig_miss": 0,                        // (v5.0.0, 선택) 인스타 확인에서 「방송 없음」 연속 횟수 — live 에서만 의미, 2회면 end
       "first_seen": "2026-09-08T09:00:00Z",
       "last_updated": "2026-09-09T11:57:00Z",
       "expires_at": "2026-09-09T15:00:00Z" // 하드 TTL 안전망. 공개 start+3h / membership +5h / time_tbd 예정일의 다음 JST 자정
@@ -1178,6 +1181,8 @@ Flask. 엔트리포인트 `src.backend.telegram_app:app`. `ALLOW_UNAUTH=1`. 라�
 **`/gap-check`** (상시 조사, 매분): 5명 목록 조회 → 후보 → 보충 작업 적재. 본체 `_gap_check_run` · `_gap_check_core`(주입식, self-test 용). 상세 = 계약 I「빠진 트윗 보충 · 자기 답글」.
 **`/gap-fill`** (보충 작업 1건): 본체 `_gap_fill_one`. 원글 사슬 → 글 자신을 `_maybe_personal_tweet(origin="gapfill")`. 실패해도 200.
 `/ingest` 의 개인 트윗 분기는 더 이상 빠진 트윗 보충을 부르지 않는다(명세 §4-3).
+**`/ingest` `source=ig`** (v5.0.0): 인스타 알림 → `_handle_ig_relay`. 원문은 항상 `ig_notif` 로 보존하고, 멤버 handle + 라이브 시작 문구(`xtweet.parse_ig_notif`)면 쓰기 잡 `ig_live`(start). 아니면 200 `ignored`.
+**인스타 확인** (v5.0.0, `/gap-check` 뒤 `_ig_check_run`): 짝수 분에만, 인스타 항목 중 live 이거나 예정 −10분 ~ +1시간인 것의 멤버마다 `igapi.fetch_story` 1회. 결과 → `ig_live`(start · miss). 상세 §8.19.
 
 **`/telegram`**: `X-Telegram-Bot-Api-Secret-Token` + `chat.id` 검증. 항상 **200**, 응답은 `sendMessage` 별도.
 followup 소진 순서: del/undo (y/N/terminate) → `_handle_ingest_followup` → `_handle_member_followup` →
@@ -1440,6 +1445,16 @@ Groq 비전(`vision.py`, `qwen/qwen3.8-27b`)이 이미지를 **읽지 못하면*
 - (v4.9.6) 예고 보관함도 대상이 됐다(10-29 기준 136건 · 약 160KB, 2027년 중반 1MB 예상). 첫 이전도 같은 스크립트(예고 136건 → 캐시 18건 + 일자 파일 41개, dry-run 잃음 · 중복 0).
 - 범위 밖: `banners_archive.json` 도 상한이 없다 — 커지면 같은 방식으로. `notice_archive/index.json` 은 1년 약 180KB 로 자란다(몇 년 뒤 연도별로 나눌 것).
 - self-test: `python -m src.backend.archive_rotate`.
+
+### 8.19 인스타 라이브 — `igapi.py` · `xtweet.merge_ig_live` · `telegram_app._commit_ig_live` (v5.0.0)
+
+명세 `docs/INSTA_LIVE_SPEC.md`(구현 기준). 인스타 예고 = preview 항목 `platform: "instagram"`(계약 A).
+- `igapi.py`(접수 서비스): `load_session`(env `IG_SESSION_JSON`) · `fetch_story(uid, session)` → `("ok"|"auth"|"error", json)` · 순수 `parse_broadcast`(active 만 방송으로 — stopped · hard_stop · interrupted · 없음 = None). 상수(STORY_URL · APP_ID · UA)는 0단계 실측 전 **미검증**.
+- 쓰기 잡 `ig_live`(`writers.py` → `_commit_ig_live`) · `xtweet.merge_ig_live(items, ck, event, at, now, via, url)`: start = 예고(±3h) 또는 live(실제 시작 ±4h)를 live 로, 없으면 새 항목 · 멱등. miss = live 의 `ig_miss` +1, 2회면 end(`set_state` + `mark_end`). `expires_at` = 시작 + 4h30m.
+- 상태가 바뀌면 `live_start` · `live_end` 종류로 DM — 명세 §3-5 의 `live` 는 `notify._LEVEL_KINDS` 에 없어 기존 종류로 대체.
+- FSM(`statemachine.derive`): 인스타 live 는 시작 +4h 뒤 end(`ig-maxlen→end`). `preview_build._supersedes` 는 인스타 예고를 제외한다 — 같은 시각 YouTube 실물이 떠도 지우지 않는다(2-b 와 absorb 둘 다 이 함수를 쓴다).
+- 운영 상태 ops `ig_state.json`: `session_bad_since` · `session_bad_dm_at`(하루 1번 DM) · `session_hash`(`IG_SESSION_JSON` 지문 — 바뀌면 만료 기록을 지운다). `last_check_at` 은 쓰지 않는다(쓰기 빈도 · 필요 없음).
+- 0단계 실측 `scripts/ig_probe.py`(로컬, 운영자 실행) 결과가 나오기 전까지 응답 모양 · 상수는 **미검증**.
 
 ## 9. 프론트엔드 모듈 (`src/frontend/`)
 

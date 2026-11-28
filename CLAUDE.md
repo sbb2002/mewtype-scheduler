@@ -97,6 +97,7 @@ devpapers 문서는 `git show origin/devpapers:docs/ARCHITECTURE.md` 로 읽거�
 3. **트윗 · 알림 인입** — 폰이 `/ingest` 로 보낸 알림을 표시명으로 가른다: 공식 계정 → 일일 스케줄(예고) 또는 소식 · 개인 5인 → 개인 트윗(+ 예고 판정) ·
    게임 계정 → 행사 배너 판정. 원문은 tweet id 가 있으면 vxtwitter/fxtwitter 결과를 정본으로 쓴다. 상세 `docs/INGEST_FLOW.md` · `docs/SPEC.md` §8.11.
    **빠진 트윗 · 자기 답글**(v4.9.0): 폰이 빠뜨리거나 자기 답글은 알림이 안 오므로, 접수 서비스 `/gap-check` 가 1분마다 멤버 5명의 최근 글을 훑어 보충 작업(`/gap-fill`)으로 넣는다(일반 글은 게시 7분 뒤, 자기 답글은 바로). 자기 답글은 `reply_to_id` 로 원글에 이어 붙이고, 글타래 수명은 가장 늦은 글 + 48h. 명세 `docs/SPEC.md` 계약 I.
+   **인스타 라이브**(v5.0.0): 멤버 개인 트윗의 인스타 예고 · 폰 인스타 알림(`source=ig`) · `/gap-check` 안 인스타 확인(Instagram 비공식 API, 전용 계정 세션 `IG_SESSION_JSON`)으로 보드에 인스타 예고 카드를 올리고 시작 · 종료를 잡는다. 명세 `docs/INSTA_LIVE_SPEC.md`.
 4. **쓰기** — 모든 콘텐츠 쓰기는 백엔드 `/write` 한 곳에서 직렬화. 외부 호출(LLM · API · OCR)은 접수 서비스에서 준비하고 `/write` 잡은 커밋만 한다.
 5. **표시** — 프론트가 data 브랜치 JSON 을 폴링해 그린다. 시각은 전부 UTC ISO(`Z`) 저장, KST 변환은 프론트 `time.js` 담당.
 

@@ -118,6 +118,12 @@ flowchart TD
 제어 채널이 직접 커밋하는 것(큐 우회, 충돌 가능성 남음): `relay`/`notice` 모니터 로그, degraded 기록,
 `admin_state.json` 마법사 단계, `control.json`.
 
+## 인스타 알림 · 인스타 확인 (v5.0.0)
+
+- **`POST /ingest` `source=ig`** (폰 Automate `[55]`~`[58]` → 접수 서비스 `_handle_ig_relay`): 인스타 앱 알림의 `title` · `text` 를 받는다. 원문은 항상 `ig_notif` 로 보존. `xtweet.parse_ig_notif` 가 멤버 `instagram.handle` + 라이브 시작 문구를 보면 쓰기 잡 `ig_live`(start), 아니면 200 `ignored`.
+- **인스타 확인** (`/gap-check` 가 매분 부르는 `_ig_check_run`, 짝수 분만): preview 의 인스타 항목 중 대상(live, 또는 예정 −10분 ~ +1시간의 announced · watching) 멤버마다 `igapi.fetch_story` 1회. 방송 있음 → `ig_live`(start) · 없음 → `ig_live`(miss, live 일 때만).
+- **개인 트윗 경로** (`_maybe_personal_schedule`): 인스타 원문(`xtweet.is_ig_live_text`)은 소식 경로(`_maybe_nonyt_url_notice`)로 빠지지 않고 텍스트 예고 경로로 간다. 원문에 URL 이 없으면 멤버 인스타 프로필 URL 을 넣는다.
+
 ## 별개 경로
 
 - **`/telegram` 웹훅** — 운영자 명령(`/status /pause /resume /log /list /del /ingest /notice
