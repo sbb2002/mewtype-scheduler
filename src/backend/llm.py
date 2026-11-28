@@ -852,6 +852,7 @@ class LLMClient:
             "판단 기준:\n"
             "- 「配信」 「配信のおしらせ」 「配信告知」 「配信予定」 「配信よてい」 처럼 작성자 자신의 방송을 알리는 표현과 "
             "앞으로의 날짜 · 시각(本日 · 今夜 · 明日 · 10/19 22:30～ · あさ7:00 등)이 함께 있으면 예고다 → true.\n"
+            "- Instagram 라이브(インスタライブ · インスタLIVE · インライ)는 작성자 본인 방송으로 보고 true (아래 「다른 플랫폼」 목록의 예외).\n"
             "- 방송 **주제는 따지지 않는다**. 게임(APEX 등) · 잡담 · 노래(歌枠) · 굿즈 소개 · 라이브(공연) 회고 · 발표(おしらせ) · "
             "아침 방송(朝活) · 네일 · 작업 방송 모두 방송이면 true. 「グッズ」 「13thライブ」 「#APEX」 같은 단어가 있다는 이유로 false 하지 않는다.\n"
             "- 플랫폼이 적혀 있지 않으면 작성자의 유튜브 방송으로 본다. 「URLは直前」 「縦型配信」 「サムネなし」 「30分くらい」 같은 안내는 예고의 일부다.\n"
@@ -2034,6 +2035,15 @@ if __name__ == "__main__":
     )
     assert result is False, result
     print("✓ announces_own_broadcast: 아라레 후기 실사례 → False (오탐 방지)")
+
+    # (v5.0.0) 인스타 라이브 예고 — 가짜 LLM 이 근거(원문 그대로) 를 주면 True
+    llm_announce_ig = LLMClient(
+        "test-key", session=ParticipationSession(0, '{"announces": true, "evidence": "本日23:00〜", "reason": "오늘 23시 인스타 라이브 예고다."}')
+    )
+    assert llm_announce_ig.announces_own_broadcast(
+        "本日23:00〜✨️\nちょとだけはなす！ｲﾝｽﾀﾗｰｲﾌﾞ✨️\n\nhttps://www.instagram.com/arale_yumemita"
+    ) is True
+    print("✓ announces_own_broadcast: 인스타 라이브 예고 → True (플랫폼 예외)")
 
     llm_announce_fail = LLMClient(
         "test-key", session=ParticipationSession(99, '{"announces": true}')
