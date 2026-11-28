@@ -23,6 +23,7 @@ from __future__ import annotations
 
 import hashlib
 import re
+import unicodedata
 from datetime import datetime, timedelta, timezone
 
 from .xrelay import JST, YT_VIDEO_RE, normalize, _TOMORROW_WORD
@@ -409,7 +410,12 @@ def summary_line(t: dict) -> str:
 
 _TW_EPOCH_MS = 1288834974657          # X(Twitter) Snowflake epoch
 
-_SCHED_KW_RE = re.compile(r"配信|生配信|生放送|プレミア公開|歌枠|放送|ライブ配信|同時配信|枠")
+_SCHED_KW_RE = re.compile(r"配信|生配信|生放送|プレミア公開|歌枠|放送|ライブ配信|同時配信|枠|インスタ\s*(?:ラー?イブ|LIVE)|インライ")
+# (v5.0.0) 인스타 라이브 — 원문은 반각 가나(ｲﾝｽﾀﾗｰｲﾌﾞ)라 NFKC 뒤에 본다(normalize 는 반각 가나를 안 바꾼다)
+_IG_LIVE_RE = re.compile(r"instagram\.com/|インスタ\s*(?:ラー?イブ|LIVE)|インライ|Instagram\s*LIVE|instalive", re.IGNORECASE)
+_IG_URL_RE = re.compile(r"https?://(?:www\.)?instagram\.com/[\w.\-]+", re.IGNORECASE)
+_IG_START_RE = re.compile(r"ライブ動画を開始|ライブ配信を開始|started a live video|is live now|라이브 방송을 시작|라이브를 시작",
+                          re.IGNORECASE)
 _RECAP_RE = re.compile(
     r"ありがとう(?:ございました)?|お疲れ(?:様|さま)?|無事終了|見てくれて|"
     r"来てくれて|ご視聴|お越しくださり|終わりました"
@@ -472,6 +478,11 @@ def _expires_at(start_jst: datetime, *, time_tbd: bool, members_only: bool) -> s
     return end.astimezone(UTC).strftime("%Y-%m-%dT%H:%M:%SZ")
 
 
+def is_ig_live_text(t: str | None) -> bool:
+    """(v5.0.0) 인스타 라이브 예고 원문인가 — instagram.com URL 또는 インスタライブ · インライ 계열 키워드."""
+    return bool(t) and bool(_IG_LIVE_RE.search(unicodedata.normalize("NFKC", t)))
+
+
 def parse_schedule(text: str, *, channel_key: str, tag: str | None, now_iso: str,
                    handle: str = "") -> dict | None:
     """개인 트윗이 방송 예고면 preview 아이템 (v3 schema), 아니면 None (배지만).
@@ -480,13 +491,16 @@ def parse_schedule(text: str, *, channel_key: str, tag: str | None, now_iso: str
     게이트: `配信` 계열 키워드 AND (구체 미래 날짜[시각 옵션] OR 온전한 YT URL).
     오탐 가드: 남의 리트윗 / 후기(과거 시각 + 미래마커 없음) / 날짜·URL 둘 다 없음.
     URL 만 있고 날짜 없음 → None (§3 특례 — RSS 가 그 영상을 잡는다).
+    (v5.0.0) 인스타 라이브 원문이면 키워드 대신 is_ig_live_text 로 통과 — platform="instagram",
+    url = 본문 instagram.com URL(없으면 None, 호출부가 channels 의 handle 로 채운다), video_id 없음.
     """
     if not text:
         return None
     t = normalize(text)
     if _HANDLE_HEAD_RE.match(t):
         return None
-    if not _SCHED_KW_RE.search(t):
+    ig = is_ig_live_text(text)
+    if not (ig or _SCHED_KW_RE.search(t)):
         return None
 
     now = _parse_iso(now_iso) or datetime.now(UTC)
@@ -508,6 +522,11 @@ def parse_schedule(text: str, *, channel_key: str, tag: str | None, now_iso: str
     if m:
         u = m.group(0)
         url = u if u.startswith("http") else "https://" + u
+    yt_fallback = f"https://www.youtube.com/@{handle}" if handle and not ig else None
+    if ig:
+        video_id = None
+        m_ig = _IG_URL_RE.search(unicodedata.normalize("NFKC", text))
+        url = m_ig.group(0) if m_ig else None
 
     if not date_iso:
         return None                       # URL만 / 아무 날짜도 없음 → 배지만
@@ -542,7 +561,7 @@ def parse_schedule(text: str, *, channel_key: str, tag: str | None, now_iso: str
         now_iso=now_iso,
         video_id=video_id,
         title=None,
-        url=url or (f"https://www.youtube.com/@{handle}" if handle else None),
+        url=url or yt_fallback,
         thumbnail=None,
         scheduled_start=start_z,
         time_tbd=time_tbd,
@@ -554,6 +573,7 @@ def parse_schedule(text: str, *, channel_key: str, tag: str | None, now_iso: str
         api_start_seen=None,
         first_seen=now_iso,
         assumed_live=False,
+        **({"platform": "instagram", "search_checked": True} if ig else {}),
     )
 
 
@@ -919,6 +939,98 @@ def merge_member_live(prev_items: list[dict], live: dict, now_iso: str
     )
     items.append(new_item)
     return items, True, "created"
+
+
+# ═══ v5.0.0 — 인스타 라이브 (알림 · 확인 공용 머지) ═══════════════════
+#   계약: docs/INSTA_LIVE_SPEC.md §3-3 · §3-5. 네트워크는 telegram_app.py 가 맡는다.
+
+IG_MATCH_SEC = 3 * 3600   # 예고(announced · watching) 시각 ↔ 시작 알림 허용 오차
+
+
+def parse_ig_notif(title: str | None, text: str | None, channels_cfg: dict) -> str | None:
+    """(순수) 인스타 알림 문구 · 계정 → channel_key. 라이브 시작 문구가 없거나 멤버 handle 이 없으면 None."""
+    blob = unicodedata.normalize("NFKC", f"{title or ''} {text or ''}")
+    if not _IG_START_RE.search(blob):
+        return None
+    low = blob.lower()
+    for ck, ch in (channels_cfg.get("channels") or {}).items():
+        h = ((ch.get("instagram") or {}).get("handle") or "").lower()
+        if h and h in low:
+            return ck
+    return None
+
+
+def merge_ig_live(items: list[dict], channel_key: str, event: str, at: str, now_iso: str, *,
+                  via: str | None = None, url: str | None = None) -> tuple[list[dict], bool]:
+    """(순수) 인스타 시작(start) · 방송 없음(miss) → preview items 반영. 반환 (items, changed).
+
+    대상 = 같은 channel_key · platform instagram · state ∈ announced·watching·live 중 시각이 가장 가까운 것.
+    announced·watching 은 예정 시각 ±3h, live 는 실제 시작 ±4h(방송 중이니 예정 시각 창을 쓰면 miss 가 끊긴다).
+    start: 대상 있으면 live 로 올린다(이미 live 면 그대로 · 멱등). 없으면 새 live 항목을 만든다.
+    miss : 대상이 live 일 때만 ig_miss += 1, 2 이상이면 end. 그 밖은 아무것도 안 한다.
+    """
+    items = [dict(i) for i in (items or [])]
+    at_dt = _parse_iso(at) or _parse_iso(now_iso)
+    at_iso = at or now_iso
+    max_sec = preview.IG_LIVE_MAX_HOURS * 3600
+    ttl = timedelta(hours=preview.IG_LIVE_MAX_HOURS, minutes=30)   # expires_at 여유 30분 (FSM end 는 max_sec 에서)
+
+    def _z(dt: datetime) -> str:
+        return dt.astimezone(UTC).strftime("%Y-%m-%dT%H:%M:%SZ")
+
+    best = None   # (거리, 인덱스)
+    for idx, it in enumerate(items):
+        if it.get("channel_key") != channel_key or it.get("platform") != "instagram":
+            continue
+        st = it.get("state")
+        if st not in ("announced", "watching", "live"):
+            continue
+        ref = _parse_iso(it.get("scheduled_start") if st != "live" else (it.get("actual_start") or it.get("scheduled_start")))
+        if ref is None:
+            if st != "live":
+                continue
+            d = float("inf")              # 시각 없는 live 는 마지막 후보
+        else:
+            d = abs((at_dt - ref).total_seconds())
+            if d > (max_sec if st == "live" else IG_MATCH_SEC):
+                continue
+        if best is None or d < best[0]:
+            best = (d, idx)
+
+    if event == "start":
+        if best is None:
+            items.append(preview.make_item(
+                channel_key=channel_key, state="live",
+                source="ig-notif" if via == "ig_notif" else "ig-check", now_iso=now_iso,
+                platform="instagram", url=url, scheduled_start=at_iso, actual_start=at_iso,
+                search_checked=True, ig_miss=0,
+                expires_at=_z(at_dt + ttl),
+            ))
+            return items, True
+        idx = best[1]
+        before = dict(items[idx])
+        cur = preview.set_state(items[idx], "live", now_iso) if before.get("state") != "live" else dict(before)
+        cur["actual_start"] = cur.get("actual_start") or at_iso
+        cur["ig_miss"] = 0
+        cur["expires_at"] = _z((_parse_iso(cur["actual_start"]) or at_dt) + ttl)
+        cur = preview.mark_end(cur, now_iso)
+        if cur == before:
+            return items, False
+        cur["last_updated"] = now_iso
+        items[idx] = cur
+        return items, True
+
+    if event == "miss" and best is not None and items[best[1]].get("state") == "live":
+        idx = best[1]
+        cur = dict(items[idx])
+        cur["ig_miss"] = int(cur.get("ig_miss") or 0) + 1
+        if cur["ig_miss"] >= 2:
+            cur = preview.mark_end(preview.set_state(cur, "end", now_iso), now_iso)
+        cur["last_updated"] = now_iso
+        items[idx] = cur
+        return items, True
+
+    return items, False
 
 
 def apply_overrides(new_items: list[dict], prev_items: list[dict], now_iso: str) -> list[dict]:
@@ -1626,5 +1738,62 @@ if __name__ == "__main__":
     assert _pa["reply_to_id"] == "2113851579740963041"
     assert parse("일반", title="x", tag="tweet-2113851584719561114", channel_key="ritsu", now_iso=_NOW)["reply_to_id"] is None
     print("[OK] 자기 답글 · 글타래 수명(D12) · 상시 조사 후보 규칙(7분 · 자기 답글 즉시 · 상한 없음 · 48h)")
+
+    # v5.0.0 인스타 라이브 — 실제 원문(반각 가나 「ｲﾝｽﾀﾗｰｲﾌﾞ」) · URL 뺀 판 · 키워드 판정
+    _IG_RAW = "本日23:00〜✨️\nちょとだけはなす！ｲﾝｽﾀﾗｰｲﾌﾞ✨️\n\nhttps://www.instagram.com/arale_yumemita"
+    _IG_NOURL = _IG_RAW.split("\n\nhttps")[0]
+    assert is_ig_live_text(_IG_RAW) and is_ig_live_text(_IG_NOURL)
+    assert is_ig_live_text("インスタLIVE やります") and is_ig_live_text("インライ") and not is_ig_live_text("ふつうの雑談")
+    _INOW = "2026-11-28T13:00:00Z"   # KST 22:00
+    _ig_item = parse_schedule(_IG_RAW, channel_key="arale", tag="tweet-2126667226321399996", now_iso=_INOW)
+    assert _ig_item and _ig_item["platform"] == "instagram" and _ig_item["search_checked"] is True, _ig_item
+    assert _ig_item["url"] == "https://www.instagram.com/arale_yumemita" and _ig_item["video_id"] is None
+    assert _ig_item["scheduled_start"] == "2026-11-28T14:00:00Z" and _ig_item["state"] == "announced", _ig_item
+    _ig_nourl = parse_schedule(_IG_NOURL, channel_key="arale", tag=None, now_iso=_INOW, handle="arale_yumemita")
+    assert _ig_nourl and _ig_nourl["platform"] == "instagram" and _ig_nourl["url"] is None, _ig_nourl   # 호출부가 handle 로 채운다
+    _yt_plain = parse_schedule("本日20時から配信！", channel_key="arale", tag=None, now_iso=_INOW, handle="arale_yumemita")
+    assert _yt_plain and "platform" not in _yt_plain and "search_checked" not in _yt_plain
+    print("  is_ig_live_text · 원문(URL 있음/없음) → platform=instagram · 시각 14:00Z · YouTube 항목 모양 불변")
+
+    _CFG_IG = {"channels": {"arale": {"instagram": {"handle": "arale_yumemita"}},
+                            "yuno": {"instagram": {"handle": "yuno_yumemita"}}, "group": {}}}
+    assert parse_ig_notif("arale_yumemita", "arale_yumemita さんがライブ動画を開始しました", _CFG_IG) == "arale"
+    assert parse_ig_notif("Instagram", "yuno_yumemita is live now", _CFG_IG) == "yuno"
+    assert parse_ig_notif("arale_yumemita", "新しい投稿があります", _CFG_IG) is None   # 게시물 알림 = 시작 문구 없음
+    assert parse_ig_notif("someone", "ライブ動画を開始", _CFG_IG) is None              # 멤버 아님
+    print("  parse_ig_notif: 멤버 handle + 시작 문구 → channel_key · 게시물 · 비멤버 → None")
+
+    _ann = preview.make_item(channel_key="arale", state="announced", source="personal", now_iso=_INOW,
+                             platform="instagram", search_checked=True, ig_miss=0,
+                             url="https://www.instagram.com/arale_yumemita", scheduled_start="2026-11-28T14:00:00Z")
+    _ytv = preview.make_item(channel_key="arale", state="announced", source="personal", now_iso=_INOW,
+                             video_id="vidYT0000001", scheduled_start="2026-11-28T14:00:00Z")
+    _oth = preview.make_item(channel_key="yuno", state="announced", source="personal", now_iso=_INOW,
+                             platform="instagram", search_checked=True, ig_miss=0, scheduled_start="2026-11-28T14:00:00Z")
+    _base = [_ann, _ytv, _oth]
+    _snap = copy.deepcopy(_base)
+    _it, _c = merge_ig_live(_base, "arale", "start", "2026-11-28T14:05:00Z", "2026-11-28T14:05:00Z", via="ig_notif")
+    assert _c and _base == _snap, "입력 불변"
+    _by = {i["id"]: i for i in _it}
+    assert _by[_ann["id"]]["state"] == "live" and _by[_ann["id"]]["actual_start"] == "2026-11-28T14:05:00Z", _by[_ann["id"]]
+    assert _by[_ann["id"]]["expires_at"] == "2026-11-28T18:35:00Z" and _by[_ann["id"]]["ig_miss"] == 0
+    assert _by[_ytv["id"]] == _ytv and _by[_oth["id"]] == _oth, "YouTube · 다른 멤버 항목은 안 건드림"
+    _it2, _c2 = merge_ig_live(_it, "arale", "start", "2026-11-28T14:07:00Z", "2026-11-28T14:07:00Z")
+    assert not _c2 and _it2 == _it, "start 두 번째는 멱등(변화 없음)"
+    _m1, _c = merge_ig_live(_it, "arale", "miss", "2026-11-28T15:00:00Z", "2026-11-28T15:00:00Z")
+    _l1 = {i["id"]: i for i in _m1}[_ann["id"]]
+    assert _c and _l1["state"] == "live" and _l1["ig_miss"] == 1, _l1
+    _m2, _c = merge_ig_live(_m1, "arale", "miss", "2026-11-28T15:10:00Z", "2026-11-28T15:10:00Z")
+    _l2 = {i["id"]: i for i in _m2}[_ann["id"]]
+    assert _c and _l2["state"] == "end" and _l2["ig_miss"] == 2 and _l2["actual_end"] == "2026-11-28T15:10:00Z", _l2
+    assert merge_ig_live(_m2, "arale", "miss", "2026-11-28T15:20:00Z", "2026-11-28T15:20:00Z")[1] is False
+    _new, _c = merge_ig_live([_ytv], "ritsu", "start", "2026-11-28T16:00:00Z", "2026-11-28T16:00:00Z",
+                             via="ig_check", url="https://www.instagram.com/ritsu_yumemita")
+    _ng = [i for i in _new if i.get("platform") == "instagram"]
+    assert _c and len(_ng) == 1 and _ng[0]["channel_key"] == "ritsu" and _ng[0]["state"] == "live", _ng
+    assert _ng[0]["source"] == "ig-check" and _ng[0]["video_id"] is None and _ng[0]["expires_at"] == "2026-11-28T20:30:00Z"
+    print("  merge_ig_live: 예고→start→live · start 멱등 · miss 1회 유지 · miss 2회 end · 없으면 새 항목 · YouTube 불변")
+
+    print("[OK] v5.0.0 인스타 라이브 — 판정 · 알림 파서 · 시작 · 방송 없음 머지")
 
     print("\nSUCCESS: xtweet self-test 통과")

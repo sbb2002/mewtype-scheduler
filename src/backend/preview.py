@@ -82,6 +82,10 @@ def ensure_unique_ids(items: list[dict]) -> list[dict]:
     return out
 
 
+# (v5.0.0) Instagram 라이브 최대 길이 — 시작 뒤 이 시간이 지나면 end (statemachine · xtweet 공용)
+IG_LIVE_MAX_HOURS = 4
+
+
 def make_item(
     *,
     channel_key: str,
