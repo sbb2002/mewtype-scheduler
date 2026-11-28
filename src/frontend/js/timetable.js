@@ -205,6 +205,12 @@ export function itemKeys(item, order) {
 const isCollab = (item) => item.kind === "collab" || (Array.isArray(item.collab_with) && item.collab_with.length > 0);
 const shortName = (ch) => ((ch && ch.name_ko) || "").split(" ").pop();
 const hasVideo = (item) => !!item.video_id;
+/* (v5.0.0) 인스타 라이브 예고 — 링크는 인스타 프로필(item.url), 태그 「인스타」 · 제목 「인스타 라이브 예고」 */
+export const isInsta = (item) => !!(item && item.platform === "instagram");
+/** (v5.0.0) 카드가 여는 주소 — 영상 · 인스타 예고는 item.url, 그 밖은 채널 주소 */
+export function openUrl(item, channelUrl) {
+  return (hasVideo(item) || isInsta(item)) && item.url ? item.url : channelUrl || "#";
+}
 /* (v4.11.14) 취소된 예고 — 백엔드가 그날 끝(KST 04:00)까지 cancelled 를 붙여 남긴다(SPEC 계약 A) */
 const isCancelled = (item) => !!(item && item.cancelled);
 /** (v4.11.14) 취소 글을 트윗 시트에서 연다 — tweets.js 가 받는 문서 이벤트(직접 import 하면 node self-check 가 DOM 없이 깨진다).
@@ -275,14 +281,14 @@ function onCancelledTap(e, node, item) {
   node.classList.add("is-cx-nope");
 }
 
-function titleText(item, ctx) {
+export function titleText(item, ctx) {
   if (item.title) return item.title_ko && item.title_ko !== item.title ? `${item.title_ko}　—　${item.title}` : item.title;
   if (isCollab(item)) {
     const names = itemKeys(item, ctx.order).filter((k) => k !== item.channel_key).map((k) => shortName(ctx.channels[k])).filter(Boolean);
     return names.length ? `합동 · ${names.join(", ")}` : "합동 예고";
   }
   const kind = KIND_LABEL[item.kind];
-  return kind ? `${kind} 예고` : "방송 예고";
+  return kind ? `${kind} 예고` : (isInsta(item) ? "인스타 라이브 예고" : "방송 예고");
 }
 
 /* 상태 태그들 → 요소 배열 */
@@ -292,6 +298,7 @@ function tagsFor(entry, state) {
   const it = entry.item;
   if (state === "ended") add("tt-tag--end", "종료");
   if (it.is_premiere && state !== "ended") out.push(goldTag("tt-tag tt-tag--premiere", "프리미어"));   // (v4.11.14) 테두리 대신 금색 태그
+  if (isInsta(it)) add("tt-tag--ig", "인스타");
   if (isCollab(it)) add("tt-tag--collab", "합동");
   if (it.membership) add("tt-tag--mem", "회원 전용");
   if (state === "upcoming" && !hasVideo(it)) add("tt-tag--ann", "예고");
@@ -356,7 +363,7 @@ function showCardPop(entry, state, owner, pin, ctx, rowKey, dated = false) {
   cpop = el("div", "tt-pop" + (state === "ended" ? " tt-pop--ended" : ""));
   cpop.setAttribute("role", "dialog");
   const ch = ctx.channels[it.channel_key] || {};
-  const url = hasVideo(it) && it.url ? it.url : null;
+  const url = (hasVideo(it) || isInsta(it)) && it.url ? it.url : null;
 
   let img;
   if (url) { img = el("a", "tt-pop__img"); img.href = url; img.target = "_blank"; img.rel = "noopener"; img.setAttribute("aria-label", "YouTube에서 영상 열기"); }
@@ -498,6 +505,7 @@ function blockEl(entry, state, ctx, geo, rowKey) {
   // 썸네일 오른쪽 아래 태그 줄 — 방송 상태 태그(PREMIERE)가 항상 왼쪽, 그 오른쪽에 아침방송 해
   const btags = el("div", "tt-blk__tags");
   if (it.is_premiere && state !== "ended") btags.appendChild(goldTag("tt-blk__prem", "PREMIERE"));   // (v4.11.14) 테두리 대신 금색 배지
+  if (isInsta(it)) btags.appendChild(el("span", "tt-blk__ig", "인스타"));
   if (isMorning(it, entry.start)) btags.appendChild(morningTag("tt-blk__morning"));
   if (btags.children.length) bth.appendChild(btags);
   b.appendChild(bth);
@@ -1025,7 +1033,7 @@ function todayCard(entry, state, ctx, big, laneKey) {
     a.classList.add("tcard--cx");
     if (!SEEN_CX.has(it.id)) { SEEN_CX.add(it.id); a.classList.add("is-cx-in"); }   // 이 화면에서 처음 볼 때만 바뀌는 움직임
   }
-  const url = hasVideo(it) && it.url ? it.url : (ctx.channels[it.channel_key] || {}).channel_url || "#";
+  const url = openUrl(it, (ctx.channels[it.channel_key] || {}).channel_url);
   a.href = url; a.target = "_blank"; a.rel = "noopener";
   markCopy(a, it, (ctx.channels[it.channel_key] || {}).channel_url, state, entry.start);
   a.dataset.start = String(entry.start);
@@ -1064,6 +1072,7 @@ function todayCard(entry, state, ctx, big, laneKey) {
   }
   // 아침방송 해는 방송 상태 알약(종료 · PREMIERE · LIVE) 바로 왼쪽 — 상태 알약이 항상 맨 오른쪽 끝
   if (isMorning(it, entry.start)) pills.appendChild(morningTag("tcard__pill tcard__pill--morning"));
+  if (isInsta(it)) pills.appendChild(el("div", "tcard__pill tcard__pill--ig", "인스타"));
   if (state === "ended") pills.appendChild(el("div", "tcard__pill tcard__pill--end", "종료"));
   else if (it.is_premiere) pills.appendChild(goldTag("tcard__pill tcard__pill--premiere", "PREMIERE", true));   // (v4.11.14) 금색 · 빛줄기
   else if (state === "live") pills.appendChild(el("div", "tcard__pill tcard__pill--live", "LIVE"));

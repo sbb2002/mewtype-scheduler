@@ -976,6 +976,12 @@ html.wk-lock .tt-pop { z-index: 900; }          /* 시트 위에 카드 팝업 *
 .tt-blk__morning { padding: 1px 4px; box-shadow: inset 0 0 0 1px rgba(235, 250, 255, 0.85), inset 0 -1px 0 rgba(0, 70, 130, 0.35); }
 .tt-blk__morning .morning__sun { width: 10px; height: 10px; }
 
+/* ── (v5.0.0) 인스타 라이브 예고 「인스타」 태그 — 색 = --ig, 링크는 인스타 프로필 ── */
+.tt-tag--ig { background: var(--ig); color: #fff; }
+.tt-blk__ig { padding: 1px 5px; font-size: 0.5rem; letter-spacing: 0.04em; font-weight: 700; border-radius: 99px; background: var(--ig); color: #fff; }
+.tt-blk--tight .tt-blk__ig { display: none; }
+.tcard__pill.tcard__pill--ig { background: var(--ig); color: #fff; }
+
 /* ── (v4.11.14) 취소된 예고 ─────────────────────────────────────────────
    그날 끝(KST 04:00)까지 남는다. 도넛 = 원래 모양 그대로 회색으로 가득 찬 원 + 「취소됨」. 시각 취소선 · 썸네일 흐림.
    누르면 YouTube 대신 취소 글(트윗 시트). 처음 볼 때(.is-cx-in)만 회색이 차오르고 글자가 톡 들어온다. */

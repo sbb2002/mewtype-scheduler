@@ -2,7 +2,7 @@
  * timetable.js 순수 헬퍼 자동 테스트 (v4.1.0).
  * node timetable.selfcheck.mjs 로 실행. 프레임워크 없음. (DOM 접근 함수는 호출하지 않는다)
  */
-import { dayWindow, classify, itemKeys, swipeDecision, dragFollow, planLater, laterCounts, layoutRow, isMorning } from "./timetable.js";   // (v4.9.6) planLater · laterCounts 추가
+import { dayWindow, classify, itemKeys, swipeDecision, dragFollow, planLater, laterCounts, layoutRow, isMorning, isInsta, openUrl, titleText } from "./timetable.js";   // (v4.9.6) planLater · laterCounts 추가
 
 let n = 0;
 function assert(cond, msg) {
@@ -172,6 +172,15 @@ assert(P2.far.length === 1 && P2.far[0].entries[0].item.video_id === "s3", "토 
   assert(isMorning(at("2026-11-25T07:00:00+09:00", { actual_start: "2026-11-25T11:20:00+09:00" }), kst("2026-11-25T11:20:00")), "예고 07:00 · 실제 11:20 시작 = 예고 시작 기준이라 아침");
   assert(!isMorning(at("2026-11-25T07:00:00+09:00", { time_tbd: true })), "시각 미정 = 아침 아님");
   assert(isMorning({}, kst("2026-11-25T06:00:00")) && !isMorning({}, NaN), "예고 시각이 없으면 실제 시작으로 · 둘 다 없으면 아님");
+}
+
+// (v5.0.0) 인스타 라이브 예고 — 링크는 인스타 프로필, 제목 「인스타 라이브 예고」
+{
+  const ig = { platform: "instagram", url: "https://www.instagram.com/arale_yumemita", video_id: null, channel_key: "arale", state: "announced" };
+  assert(isInsta(ig) && !isInsta({ video_id: "v" }), "인스타 예고만 platform=instagram 으로 판정");
+  assert(openUrl(ig, "https://www.youtube.com/@arale") === "https://www.instagram.com/arale_yumemita", "인스타 예고 링크 = 인스타 프로필");
+  assert(openUrl({ video_id: null, url: "https://www.youtube.com/@x" }, "https://ch") === "https://ch", "영상 없는 일반 예고 = 채널 주소(기존 동작)");
+  assert(titleText(ig, { channels: {}, order: [] }) === "인스타 라이브 예고", "인스타 예고 제목 라벨");
 }
 
 console.log(`\n✅ 모두 통과: ${n}/${n}`);
