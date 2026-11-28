@@ -12,6 +12,8 @@ import logging
 from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
 
+from . import preview  # (v5.0.0) IG_LIVE_MAX_HOURS — 인스타 라이브 최대 길이
+
 logger = logging.getLogger(__name__)
 
 # 상수 — v3_impl_spec.md §0.2 그대로
@@ -229,7 +231,13 @@ def derive(
 
     # ─ 규칙 5·6: live 상태 ─
     elif state == "live":
-        if live_seen is False:
+        if (item.get("platform") == "instagram" and actual_start
+                and (now - actual_start).total_seconds() > preview.IG_LIVE_MAX_HOURS * 3600):
+            # (v5.0.0) 인스타 라이브 최대 길이 — 시작 뒤 4시간이 지나면 API 확인과 무관하게 끝으로 본다
+            next_state = "end"
+            next_check_at = _after(now, END_TICK_SEC)
+            log.append(f"ig-maxlen→end {item_id}")
+        elif live_seen is False:
             # live_seen=False (명시적으로 live 아님 확인) → end 로 전이.
             # live_seen=None(미확인)은 여기서 종료로 보지 않는다 — 계속 live 유지하고 재확인 예약.
             next_state = "end"
@@ -595,5 +603,13 @@ if __name__ == "__main__":
     print("  위상 다른 3개 체인: 수정 전 방식(now+180s)은 3개 유지, 격자 방식은 1개로 수렴")
 
     print("\n" + "=" * 70)
+    # (v5.0.0) 인스타 라이브 — 시작 뒤 4시간이 지나면 API 확인과 무관하게 end (그 전엔 live 유지)
+    _ig = {"id": "ig_t", "state": "live", "platform": "instagram", "actual_start": "2026-09-07T10:00:00Z",
+           "scheduled_start": "2026-09-07T10:00:00Z", "video_id": None, "search_checked": True}
+    _t_ig_end = derive(_ig, "2026-09-07T14:00:01Z", live_seen=True)
+    assert _t_ig_end.next_state == "end" and any("ig-maxlen→end" in l for l in _t_ig_end.log), _t_ig_end
+    assert derive(_ig, "2026-09-07T13:59:59Z", live_seen=True).next_state == "live"
+    assert derive(dict(_ig, platform=None), "2026-09-07T14:00:01Z", live_seen=True).next_state == "live", "YouTube 는 이 규칙 없음"
+    print("  인스타 live: 시작 +4h 전 live 유지 · 4h 넘으면 end(ig-maxlen→end) · YouTube 항목은 불변")
     print("SUCCESS: 모든 시나리오 통과 ✓ (v4a)")
     print("=" * 70)

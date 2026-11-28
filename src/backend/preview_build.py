@@ -105,6 +105,7 @@ def _supersedes(video: dict, placeholder: dict) -> bool:
     ss, ann = video.get("scheduled_start"), placeholder.get("scheduled_start")
     return bool(video.get("video_id") and not video.get("cancelled") and ss and ann
                 and placeholder.get("host") != "group"
+                and placeholder.get("platform") != "instagram"     # (v5.0.0) 인스타 예고는 YouTube 실물이 떠도 지우지 않는다
                 and {video.get("channel_key"), *(video.get("collab_with") or [])}
                 & {placeholder.get("channel_key"), *(placeholder.get("collab_with") or [])}
                 and abs(_age_sec(ss, ann)) <= SCHEDULED_SUPERSEDE_SEC)
@@ -1285,6 +1286,25 @@ if __name__ == "__main__":
                           "2026-11-25T09:30:00Z")[0]["items"]
     assert "pvY20" not in [i["id"] for i in _tick], "수집도 게스트 멤버의 자리표시를 흡수"
     print("✓ (v4.11.21) 외부 영상 게스트 멤버의 자리표시 흡수 — 그 자리 · 수집 둘 다, 취소 표시 · 다른 시각 · 비참여자는 유지")
+
+    # (v5.0.0) 인스타 예고 — 같은 채널 ±45분 YouTube 실물이 떠도 지워지지 않는다
+    videos_6d = {
+        "arale_yt": types.SimpleNamespace(
+            video_id="arale_yt", channel_id=channels_cfg["channels"]["arale"]["channel_id"],
+            title="配信", thumbnail="https://i.ytimg.com/vi/arale_yt/mqdefault.jpg",
+            live_state="upcoming", scheduled_start="2026-09-09T13:10:00Z", actual_start=None,
+            actual_end=None, concurrent_viewers=None),
+    }
+    prev_6d = preview.default_preview()
+    prev_6d["items"] = [
+        preview.make_item(channel_key="arale", state="announced", source="personal", now_iso=now_iso,
+                          platform="instagram", search_checked=True, ig_miss=0,
+                          scheduled_start="2026-09-09T13:00:00Z", url="https://www.instagram.com/arale_yumemita",
+                          first_seen=now_iso),
+    ]
+    new_6d, _t, _w, _g = build_preview(channels_cfg, videos_6d, prev_6d, now_iso)
+    assert any(i.get("platform") == "instagram" for i in new_6d["items"]), [i.get("platform") for i in new_6d["items"]]
+    print("✓ Test 6d: (v5.0.0) 인스타 예고 + 같은 채널 10분 뒤 YouTube 예정 실물 → 인스타 예고 유지(supersede 안 됨)")
 
     print("\n" + "=" * 70)
     print("SUCCESS: 모든 17개 self-test scenarios passed ✓ (v4a)")
