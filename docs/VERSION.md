@@ -23,6 +23,7 @@ CLAUDE.md 상단 「현재 버전」 줄 · 이 문서 두 절을 **같이** 고
 
 | 태그 | 커밋 | 시각(KST) | 들어온 브랜치 | 진입 방식 | 판단 메모 |
 |---|---|---|---|---|---|
+| v4.11.22 | `b4e7f36` | 2026-11-30 00:22 | `hotfix/donut-decimal` | 병합 커밋 | PR #181 · 일반 패치 · 프론트만 · Vercel `dpl_GgJDE6M1GvGS8XADPBbfyd2iKgxb` READY · 운영 config.js v4.11.22 · timetable.css `is-dec` 확인(curl) |
 | v4.11.20 | `5d800d6` | 2026-11-24 23:03 | `feat/morning-tag` | 병합 커밋 | PR #178 · 일반 패치(운영자 결정 — 마이너 제안 반려) · 프론트만 · Vercel `dpl_9eFbvkvmLEQBHhGHPisJoEm3nKth` · 운영 config.js v4.11.20 · timetable.js `isMorning` 확인(curl) |
 | v4.11.19 | `7e47860` | 2026-11-24 22:43 | `hotfix/tt-start-pos` | 병합 커밋 | PR #176 · 일반 패치(v4.1.0 부터 있던 문제라 v4.11.18 후속이 아닌 다음 번호) · 프론트만 · Vercel `dpl_CJpCD1X1Xkp8tQX8Xf9iQRwUXpNK` · 운영 config.js v4.11.19 · timetable.js/css `tt-blk--tight` 확인(curl) · 운영 테이블 보기에서 아라레 23:30 블록 위치 확인(Chrome) |
 | v4.11.18b | `ba127a8` | 2026-11-24 22:08 | `hotfix/today-fold-open` | 병합 커밋 | PR #174 · 일반 패치(v4.11.18 후속, 운영자 지시로 18 번호에 포함) · 프론트만 · Vercel `dpl_5QbXBihQ3axmagqDBq8bRRfdPiKz` · 운영 config.js v4.11.18b · timetable.css `--slots` 반영 확인(curl). 운영 화면 브라우저 확인은 못 함 |
