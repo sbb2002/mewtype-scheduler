@@ -766,6 +766,7 @@ html[data-theme="light"] .wk2__seg { background: var(--dot-l, var(--lane-color, 
 .tcard__ring--up.is-late b { color: var(--color-late); }   /* 시작 시각 지남 = 빈 링 + 노랑 글자 */
 .tcard__ring--up.is-late small { color: var(--color-late); }   /* (v4.11.16) 「n분 / 지각」 아래 줄도 노랑 */
 .tcard__ring--up.is-prep b { font-size: calc(var(--rs) * 0.207); letter-spacing: -0.02em; animation: prep-blink 2.4s ease-in-out infinite; }   /* (v4.11.16) 「준비중」 — 3글자라 한 단계 작게 */
+.tcard__ring--up.is-dec b { font-size: calc(var(--rs) * 0.185); letter-spacing: -0.02em; }   /* (v4.11.22) 「n.n시간」 — 소수점이 붙어 한 단계 작게 */
 @media (prefers-reduced-motion: reduce) { .tt-blk__rel.is-prep, .tcard__ring--up.is-prep b { animation: none; } }
 .tcard__ring--live { --rcol: var(--color-live); }
 .tcard__ring--ended { --rcol: #8a8a8a; }            /* 종료 = 끝난 순간에 멈춘 회색 링 */
