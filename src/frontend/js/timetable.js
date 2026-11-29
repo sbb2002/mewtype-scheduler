@@ -993,10 +993,11 @@ function updateRing(card, nowMs) {
   ring.classList.toggle("is-prep", lp.phase === "prep" && !card.dataset.king);
   ring.style.setProperty("--p", late ? "0" : minute ? ((left / HOUR_MS) * 100).toFixed(2) : String(ringPct(start, nowMs)));
   ring.style.setProperty("--rc", minute ? "var(--color-late)" : "var(--lane-color, var(--color-sched))");
-  const b = ring.querySelector("b"), sm = ring.querySelector("small");   // 방송 중 링과 같은 2단: 「n시간 / 시작까지」(1시간 이내는 「n분」), 지나면 「지각」
+  const b = ring.querySelector("b"), sm = ring.querySelector("small");   // 방송 중 링과 같은 2단: 「n.n시간 / 시작까지」(소수 한 자리 · 정각이면 정수, 1시간 이내는 「n분」), 지나면 「지각」
   const [lateB, lateS] = card.dataset.king ? KING_RING_LATE : lp.phase === "prep" ? ["준비중", ""] : [`${lp.lateMin}분`, "지각"];   // 노노카 카드는 이스터에그 글자 그대로
-  b.textContent = late ? lateB : minute ? `${min}분` : `${Math.floor(min / 60)}시간`;
+  b.textContent = late ? lateB : minute ? `${min}분` : `${(min / 60).toFixed(min % 60 ? 1 : 0)}시간`;
   sm.textContent = late ? lateS : "시작까지";
+  ring.classList.toggle("is-dec", !late && b.textContent.includes("."));   // 「23.5시간」은 기본 글자 크기로 도넛 안(46px)을 넘는다
   card.classList.toggle("tcard--soon", !late && left < SOON_MS);
 }
 
