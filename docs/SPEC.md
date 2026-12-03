@@ -165,6 +165,8 @@ config/channels.json   # 채널 단일 소스 — channel_order(5인) · channel
       "needs_tl": false,                    // (v3.1.13) true → 다음 tick 의 _translate_sweep 재시도 대상.
                                              //   title 이 새로 생기거나 바뀌면(API 재구성 등) title_ko 를 비우고 다시 true 로
       "url": "https://www.youtube.com/watch?v=bgzve7Y7S50",   // 없으면 채널 URL
+      "platform": null,                    // (v4.11.23) 플랫폼 예고 — "instagram" | "bilibili" | "twitch" | "tiktok" | "twitcasting". 없으면 null(옛 항목은 키 없음).
+                                           //   url = 그 플랫폼 주소(본문 URL), URL 없이 키워드로만 잡혔으면 그 트윗 주소. 규칙은 아래 「플랫폼 예고」. 프론트: 시작 표시 없음 · 태그 INSTAGRAM 등
       "video_id": "bgzve7Y7S50",            // null 가능 (announced / 회원전용)
       "thumbnail": "https://i.ytimg.com/vi/bgzve7Y7S50/mqdefault.jpg",  // video_id 유래 or vxtwitter 미디어. null 가능
 
@@ -188,13 +190,21 @@ config/channels.json   # 채널 단일 소스 — channel_order(5인) · channel
       "assumed_live": false,               // video_id 없이 scheduled_start 지남 → 프론트 "방송 중(추정)"
       "first_seen": "2026-09-08T09:00:00Z",
       "last_updated": "2026-09-09T11:57:00Z",
-      "expires_at": "2026-09-09T15:00:00Z" // 하드 TTL 안전망. 공개 start+3h / membership +5h / time_tbd 예정일의 다음 JST 자정
+      "expires_at": "2026-09-09T15:00:00Z" // 하드 TTL 안전망. 공개 start+3h / membership +5h / time_tbd 예정일의 다음 JST 자정. (v4.11.23) 시각 있는 URL 없는 예고 · 플랫폼 예고는 `preview.hold_until`(그날 끝 KST 04:00 · 플랫폼 03:50) 이 기준 — 아래 「URL 없는 예고 수명」
     }
   ]
 }
 ```
 
 규칙:
+- **URL 없는 예고 수명** (v4.11.23 — 구 「시작 +1시간 out」 폐지, 2026-12-03 아라레 지각 사건): 시각이 있는 URL 없는 예고는 `statemachine` 규칙 12 가
+  `preview.hold_until(item)` 에 닿으면 out(로그 `nourl-dayend`). 기한 = **예정 시각이 속한 하루의 끝(KST 04:00)**. 그 안에 늦게 시작한 같은 멤버 영상이 생기면
+  `preview_build` 가 흡수한다(§8.3 `_late_supersedes`). 상태는 announced 그대로(지각 강등 없음). 시각 미정(`time_tbd`)이나 시각 없는 예고는 기존 TTL(`expires_at`) 규칙 그대로.
+- **플랫폼 예고** (v4.11.23 — 2026-11-28 아라레 인스타 라이브): YouTube 가 아닌 곳(인스타 · 빌리빌리 · 트위치 · 틱톡 · 츠이캐스)에서 하는 방송의 **예고만** 올린다.
+  시작 · 종료 신호를 받을 수 없으므로 `state` = announced 고정, `video_id` 없음, `search.list` 검색 없음, 어떤 영상에도 흡수되지 않고(`_supersedes` · `_late_supersedes` 모두 제외),
+  **KST 03:50 에 내린다**(`preview.platform_until` = 그날 끝 − 10분, 04:00 날짜 경계 앞에 light 틱이 확실히 내리도록). 지나도 「준비중 · 지각 · LIVE」를 표시하지 않는다(§9).
+  감지 = `xtweet.detect_platform`(본문 URL의 호스트 우선, 없으면 키워드. 본문에 YouTube 영상 URL 이 있으면 판정 안 함). 텍스트 예고 흐름(`telegram_app._maybe_personal_schedule`)으로 등록하고,
+  같은 시각의 URL 없는 예고에 매치되면 `xtweet.merge_personal_schedule` 가 `platform`·`url` 을 붙인다(영상 있는 항목엔 붙이지 않는다).
 - **정렬** (`preview.sort_items`): state 우선순위(`live` > `watching` > `upcoming` > `announced`) →
   `scheduled_start` asc(null 뒤) → `id`. `end` 는 우선순위 밖(뒤).
 - 파일 없을 때 기본형(`preview.default_preview`): `{"generated_at": null, "channel_order": [], "channels": {}, "items": []}`.
@@ -412,7 +422,7 @@ API 재구성이 `scheduled_start` 를 덮지 않으므로(§1-3-1·v2.8.1 overr
   (v4.5.8) `timetable.updateRing`: 1시간 넘게 남음 = `--p` = 24시간 중 지난 비율(차오름, 레인 색) · **1시간 이내**(`.is-min`) = `--p` = 남은 분 / 60 — 가득 찬 노랑 링이
   12시부터 시계방향으로 비워져 0분에 빈 링(방송 중 링의 「비우기」와 같은 방향), 글자 「n분 / 시작까지」 · **시작 시각 지남**(`.is-late`) = 빈 링 + 노랑 「지각」
   (전엔 꽉 찬 레인 색 링 + 「지각」). 노노카 지각 이스터에그가 붙은 카드(`data-king`)는 「지각」 대신 「행차 / 준비 중」(`king.KING_RING_LATE`).
-  **(v4.11.16) 지각 규칙 = 예정 시각 + 10분까지 「준비중」, 그 뒤 「n분 지각」**(`time.latePhase` · `PREP_MS`, 운영자 결정 2026-11-23): 도넛 = 「준비중」(`.is-prep`, 노랑 · 2.4초 주기로 느리게 점멸, 한 단계 작은 글자) → 「n분 / 지각」(노랑, 분은 도넛 규칙대로 분만) · PC 블록 ② = 「준비중」(`.is-prep`) → 「12분 지각」 · 「1시간 5분 지각」 · 이후 예고 카드(`relativeLabel`) 같은 기준. 전엔 오늘 보드는 지나자마자 「지각」, 이후 예고 카드는 5분 유예 + 「곧 시작」 으로 갈렸다. 동작 줄이기면 점멸 없음.
+  **(v4.11.16) 지각 규칙 = 예정 시각 + 10분까지 「준비중」, 그 뒤 「n분 지각」** (v4.11.23 에 10분 → 30분 — 아래 「(v4.11.23)」 항목)(`time.latePhase` · `PREP_MS`, 운영자 결정 2026-11-23): 도넛 = 「준비중」(`.is-prep`, 노랑 · 2.4초 주기로 느리게 점멸, 한 단계 작은 글자) → 「n분 / 지각」(노랑, 분은 도넛 규칙대로 분만) · PC 블록 ② = 「준비중」(`.is-prep`) → 「12분 지각」 · 「1시간 5분 지각」 · 이후 예고 카드(`relativeLabel`) 같은 기준. 전엔 오늘 보드는 지나자마자 「지각」, 이후 예고 카드는 5분 유예 + 「곧 시작」 으로 갈렸다. 동작 줄이기면 점멸 없음.
   노노카 이스터에그는 그대로 — 도넛 「행차 / 준비 중」(점멸 없음), PC 블록 「행차 준비」 → 「대기 +mm:ss」(`king.blockLabel`, `.k-blk .tt-blk__rel.is-prep` 점멸 끔). 이스터에그 단계(`lateStage` 3 · 5 · 10 · 20분)와 대신의 말도 바꾸지 않았다. 방송 중 링(「N분 / 방송중」)과 같은 2단 구조 · 글꼴(`.tcard__ring--up` = `.tcard__ring--live` 와 스타일 공유). PC 블록의 `relShort` 표기는 별개.
 - 갱신: `updateCountdowns` → `timetable.tickTimetable` 이 지금 선 · 링을 1분마다 옮기고, **오늘 구간이 끝나면(`nowMs >= boardEl.__ttDe`, 04:00) `true`** 를 돌려 `main.js` 가 재렌더(이때 표는 오늘 예고로 — `ttDay = 0`). 데이터는 75초 폴링(`poll`)이 바꿈.
 - 종료 블록용 `preview_archive.json`(`config.ARCHIVE_URL`)은 `main.js pollArchive` 가 따로 폴링 — 404 여도 보드는 그려지고 종료는 preview 의 `end` 상태만 나온다.
@@ -523,6 +533,14 @@ PC(≥768px)에서만 **보기 방식 탭 `.vt` [테이블 | 카드]** 가 「�
 
 자체 점검: `node src/frontend/js/king.selfcheck.mjs`(48개 — 대상 · 단계 경계 · `phaseOf`(지각 1분 · 라이브인 동안 시간 제한 없음 · 재생 후 `ARRIVE_MS` 경계 · `announced_start` 약속 시각 · 시계 오차) · 복귀 시간 상수 · 말 · 블록 글자). DOM 함수는 호출하지 않는다.
 
+**(v4.11.23) 모래시계 도넛 · 지각 도넛 · 플랫폼 예고** (`timetable.ringMode` · `updateRing` · `hourglassEl` · `todayCard`). 기준 = `time.PREP_MS` 30분 (예정 시각 뒤 30분까지 준비, 그 뒤 지각).
+- **prep (0 < 지남 ≤ 30분)**: 노랑 채움 = 지난 분 ÷ 30 (12시부터 시계방향) + 도넛 안 **모래시계**(인라인 SVG `.tcard__hg`, viewBox 0 0 20 28). 카드 생성 때 한 번 만들고 `updateRing` 은 모래 rect 의 y · height 와 줄기 y2 만 갱신한다. clipPath id `hgc-<n>` 은 카드마다 고유. 위 모래는 2.4초 밝기 점멸, 줄기 흐름은 0 < 지남 < 30분일 때만(`.is-run`), `prefers-reduced-motion` 이면 애니메이션 끔. 글자 「+n분」(지난 분, 내림). 「준비중」 글자 · 점멸은 없앴다. 링 `aria-label` 「준비중 · n분 지남」.
+- **late (지남 > 30분) = 지각 도넛**: 빈 링(트랙) 위에 그 레인 멤버 이미지 `assets/cx/<키>.webp`(취소 도넛과 같은 키 규칙, 카드의 `data-cx-key`, `.tcard__cximg` 와 같은 모양 · 투명도 0.42) + 노란 2단 「n분 / 지각」(글자 그림자 `text-shadow`). 이미지는 이 국면에 들어갈 때 한 번 붙이고 이후 보이기만 토글한다. 노노카 카드(`data-king`)는 `king.KING_RING_LATE` 글자 그대로(`ringMode` 의 king 국면). 시작 전(before) 표시 · 1시간 이내 노랑 비우기는 그대로.
+- **PC 블록 ②**: prep = 「준비중」(`.is-prep`), late = 「n분 지각」 — 30분 기준. 이후 예고 카드(`relativeLabel` · `isLate`)도 같은 `PREP_MS` 하나를 쓴다.
+- **플랫폼 예고(`data-platform`)**: 시작 전은 보통 예고(카운트다운 · 1시간 이내 노랑 비우기). 지난 뒤도 시작 표시를 쓰지 않는다 — 도넛은 빈 링 + 「HH:mm / 예고」(회색, `.is-plat`, 노랑 금지), PC 블록 ② = 「HH:mm 예고」(`is-late`·`is-prep` 클래스 없음), 이후 예고 카드 = 「HH:mm 예고」(`platformRel`). 지각 · 준비중 · 모래시계 · LIVE 없음.
+  태그 = 플랫폼 이름 대문자(`INSTAGRAM` 등, `tt-tag--plat`, 중립 색 — 「예고」 태그 대신). 오늘 카드 날짜 줄 · 블록 · 팝업 · 모바일 이후 예고 카드 배지. 링크 · 길게 눌러 복사 = `item.url`(플랫폼 주소) — 복사 말풍선 「주소를 복사했어요」(`longcopy.copyTarget` kind `platform`).
+- **PC 예고 블록 팝업 = 예고 카드** (v4.11.23): 상태 upcoming · 취소 안 됨 · 점(dated)이 아닌 블록의 `showCardPop` 은 팝업 틀(`tt-pop` — 위치 · 호버 · 고정 · 닫기)은 그대로 두고 안쪽을 `todayCard(entry, "upcoming", …)` 로 채운다(`.tt-pop--card` 패딩 0, 카드가 팝업 폭). 카드가 `<a>` 라 누르면 영상 · 채널(플랫폼 예고면 플랫폼 주소)로 간다. `tickTimetable` 이 열린 팝업 안의 `.tcard--upcoming` 도넛도 갱신한다. 노노카 행 팝업은 카드의 `decorateCard` 가 맡고 `decoratePopup` 은 옛 팝업 틀에서만 부른다. 점 팝업 · 라이브 · 종료 블록 팝업은 예전 모양.
+
 ### 렌더 규칙
 
 - 전체 재렌더(폴링마다 `#board` 재구성). `updateCountdowns()` 는 DOM 재구성 없이 `.card__rel` 텍스트만
@@ -539,14 +557,15 @@ PC(≥768px)에서만 **보기 방식 탭 `.vt` [테이블 | 카드]** 가 「�
 - `relativeLabel(iso, nowMs)`:
   | 조건 (start − now) | 출력 |
   |---|---|
-  | < −10분 (지각) | `"{n}분 지각"` / `"{h}시간 {m}분 지각"` (최소 1분) — (v4.11.16) 전엔 −5분 |
-  | −10분 ~ 0 (지났지만 10분 이내) | `"준비중"` + `.card__rel--prep`(노랑 · 느린 점멸) — (v4.11.16) |
+  | < −30분 (지각) | `"{n}분 지각"` / `"{h}시간 {m}분 지각"` (최소 1분) — (v4.11.23) 전엔 −10분 · (v4.11.16) 전엔 −5분 |
+  | −30분 ~ 0 (지났지만 30분 이내) | `"준비중"` + `.card__rel--prep`(노랑 · 느린 점멸) — (v4.11.23) 전엔 10분 |
   | < 60초 | `"곧 시작"` |
   | 오늘 (같은 KST 날짜) | `"{h}시간 {m}분 후"` (h·m 0 처리) |
   | 7일 이내 (오늘 아님) | `"D-{n} {HH}:{mm}"` — `n` = KST 캘린더 자정 기준 일수차(올림, 최소 1) |
   | 그 외 | `"{YYYY}-{MM}-{DD} {HH}:{mm}"` (KST) |
+- `platformName(platform)` · `kstHM(iso)` · `platformRel(iso, nowMs)` (v4.11.23): 플랫폼 태그 글자 · KST 「HH:mm」 · 플랫폼 예고의 시각 줄(시작 전 = relativeLabel, 지난 뒤 = 「HH:mm 예고」).
 - `elapsedLabel(actualStartIso, nowMs)` → `"방송 중 ({m}분)"`.
-- `isLate(iso, nowMs)`: `scheduled_start` 를 5분(`LATE_GRACE_MS`) 넘게 지났는지 boolean. `render.js` 가 `.card__rel--late` 토글에 사용.
+- `isLate(iso, nowMs)`: `scheduled_start` 를 30분(`LATE_GRACE_MS` = `PREP_MS`, v4.11.23 — 문서 옛 값 5분 · 그 전 코드 10분) 넘게 지났는지 boolean. `render.js` 가 `.card__rel--late` 토글에 사용.
 - `.card__rel` 은 `updateCountdowns()` 가 **1분마다 사용자 장치 시계 기준**으로 갱신 (`main.js` `COUNTDOWN_TICK_MS`).
 
 ---
@@ -572,6 +591,9 @@ FSM 은 `statemachine.derive` 가 `preview.json` 아이템에서 **저장 타이
 | end 창 | state==end && `now − state_since < 30분` | check `now+5분` |
 | end → none | state==end && `now − state_since ≥ 30분` && 계속 live 아님 | `none` |
 | end → upcoming | state==end && `preview_stream_seen` (예고 스트림 재등장) | `upcoming` |
+| URL 없는 예고 검색 신호 (규칙 11, v4a D4) | `video_id` 없음 && `platform` 없음 && `now ≥ ss + 2분` | 로그 `nourl-search`(한 번) — 실행은 `preview_build` 의 `search.list`. 다음 확인 = `hold_until` |
+| URL 없는 예고 그날 끝 (규칙 12, v4.11.23) | `video_id` 없음 && `now ≥ preview.hold_until(item)` — 시각 있는 예고 = 그날 끝(KST 04:00), 플랫폼 예고 = KST 03:50 | `out`, 로그 `nourl-dayend`. 그 전엔 announced 유지(구 +1시간 out · `NOURL_DROP_SEC` 폐지) |
+| 플랫폼 예고 (v4.11.23) | `platform` 있음 && `video_id` 없음 | 검색 신호 없음 · 처음부터 check = `hold_until`(03:50), 그 전까지 announced 유지 |
 
 - 상수: `PRELIVE_LEAD_SEC=180`, `PRELIVE_TIGHT_SEC=180`, `WATCH_LATE_DEMOTE_SEC=7200`,
   `ASSUMED_LIVE_MAX_SEC=5400`, `LIVE_EARLY_SEC=600`, `LIVE_EARLY_WINDOW_SEC=3600`, `LIVE_TIGHT_SEC=300`(v3.7.1 — 프론트가 읽는 raw CDN 캐시가 `max-age=300` 이라 3분은 화면에 반영 안 됨),
@@ -957,7 +979,7 @@ def to_archive_record(item, now_iso) -> dict                      # + archived_a
 
 ### 8.2 `statemachine.py` (순수) — §5
 
-`Tick(next_state, next_check_at, log)` dataclass + `derive(...)`. FSM 규칙·상수는 §5.
+`Tick(next_state, next_check_at, log)` dataclass + `derive(...)`. FSM 규칙·상수는 §5. (v4.11.23) `preview` 를 import 한다 — `preview.hold_until`(preview 는 stdlib 만 쓰므로 순환 없음). `NOURL_DROP_SEC` 폐지.
 
 ### 8.3 `preview_build.py` (순수)
 
@@ -981,7 +1003,11 @@ def build_archive_appends(prev_archive, gone_items, now_iso) -> (new_archive, ch
 3. **prev 아이템 중 이번 videos 에 없던 것** —
    · video_id 有: removed 유예(`STALE_REMOVE_SEC` 6.5h). 유예 중 carry + FSM, 경과 시 removed.
    · video_id 無 (announced 자리표시): 참여자 채널에 실물 ±45분(v3.8.10, 구 ±4h) → supersede + `_carry_collab`.
-     `expires_at` 도달 / `first_seen`+18h(시각 없음) → gone. 아니면 FSM(assumed-live·지각강등).
+     (v4.11.23) **늦은 영상 흡수** `_late_supersedes`: 자리표시(announced · 취소 없음 · group 아님 · **platform 없음** · 예정 시각 있음) + 영상(`video_id` · 취소 없음 ·
+     실제 시작 `actual_start` 또는 live/end) + 참여자 겹침 + 영상 시각 `vs`(= actual_start, 없으면 scheduled_start)가 `ss − 45분 ≤ vs < preview.day_end(ss)`.
+     `_supersedes`(±45분) 또는 `_late_supersedes` 가 맞으면 흡수하고, 여럿이면 `abs(vs − ss)` 가 가장 작은 것. platform 자리표시는 어떤 영상에도 흡수 안 됨.
+     gone(아카이브): 시각 있는 자리표시 · 플랫폼 예고 = `preview.hold_until` 도달(예전 `expires_at`(ss+3h) 대신 — out 판정은 FSM). 시각 없음 · `time_tbd` = 기존 `expires_at` / `first_seen`+18h.
+     아니면 FSM(규칙 11 · 12 · 지각 강등).
 4. **ytnotif 머지** — video_id 로 `items` 직접 스캔(ytnotif 는 channel_key 없음). `reminder`/`sub_start` →
    매칭 아이템 live 승격, `tunein` → scheduled_start 보강. 미매칭+채널미상은 skip
    (다음 tick 이 videos.list 후보로 흡수. 회원전용 자동카드는 `INGEST_YT_ENABLED` 뒤).
@@ -1154,6 +1180,8 @@ fxtwitter 는 전문 · 펼친 URL · `is_note_tweet` 를 준다. 그래서 순�
 
 반환 dict: `{mode, woken, candidates, videos, preview_changed, archive_changed, archived,
 preview_items, state_counts, wakes, enqueued, enqueue_errors, translated, quota_used, log}`.
+
+(v4.11.23) `handlers._scheduled_wake_times`: URL 없는 예고의 정밀 wake = +2분 검색(플랫폼 예고 제외) + `hold_until` 시각(그날 끝 · 플랫폼 03:50). 구 +1시간 wake 없음. 알림 로그 토큰 `nourl-dayend`(`notify.summary_text`).
 
 ### 8.10 `notify.py`
 

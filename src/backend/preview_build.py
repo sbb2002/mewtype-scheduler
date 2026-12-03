@@ -98,16 +98,51 @@ def _carry_collab(broadcast: dict, prev_entry: dict | None) -> None:
     broadcast["kind"] = "collab"
 
 
+def _participants_overlap(video: dict, placeholder: dict) -> bool:
+    """(v4.11.21) 영상의 참여자(channel_key ∪ collab_with)와 자리표시의 참여자가 겹치나."""
+    return bool({video.get("channel_key"), *(video.get("collab_with") or [])}
+                & {placeholder.get("channel_key"), *(placeholder.get("collab_with") or [])})
+
+
 def _supersedes(video: dict, placeholder: dict) -> bool:
     """영상 예고가 URL 없는 자리표시(같은 방송)를 대신하나 — 참여자가 겹치고 예정 시각이 ±45분 안.
     (v4.11.21) 영상의 참여자에 게스트(collab_with)도 넣는다 — 전엔 영상 주인 채널만 봐서, 리츠 주최 외부 영상에
-    게스트로 들어간 유노의 20:00 자리표시가 「유노 개인 방송」으로 남아 엉뚱하게 취소됐다(2026-11-25)."""
+    게스트로 들어간 유노의 20:00 자리표시가 「유노 개인 방송」으로 남아 엉뚱하게 취소됐다(2026-11-25).
+    (v4.11.23) 플랫폼 예고(platform)는 어떤 영상에도 흡수되지 않는다."""
     ss, ann = video.get("scheduled_start"), placeholder.get("scheduled_start")
     return bool(video.get("video_id") and not video.get("cancelled") and ss and ann
+                and not placeholder.get("platform")
                 and placeholder.get("host") != "group"
-                and {video.get("channel_key"), *(video.get("collab_with") or [])}
-                & {placeholder.get("channel_key"), *(placeholder.get("collab_with") or [])}
+                and _participants_overlap(video, placeholder)
                 and abs(_age_sec(ss, ann)) <= SCHEDULED_SUPERSEDE_SEC)
+
+
+def _late_start(video: dict) -> str | None:
+    """(v4.11.23) 영상의 시작 시각 — 실제 시작이 있으면 그것, 없으면 예정 시각."""
+    return video.get("actual_start") or video.get("scheduled_start")
+
+
+def _late_supersedes(video: dict, placeholder: dict) -> bool:
+    """(v4.11.23) 늦게 시작한 영상이 자리표시를 흡수하나 — 2026-12-03 아라레: 06:30 예고(URL 없음)에 74분 늦게 시작한
+    같은 멤버 방송이 따로 카드로 생겼다. 조건을 모두 만족할 때만(±45분 규칙은 `_supersedes` 가 따로 본다):
+    - 자리표시: video_id 없음 · announced · 취소 없음 · host != group · platform 없음 · scheduled_start 있음
+    - 영상: video_id 있음 · 취소 없음 · 실제로 시작함(actual_start 있음 또는 live/end)
+    - 참여자 겹침
+    - 영상 시작 vs 가 자리표시 예정 ss − 45분 ≤ vs < ss 가 속한 하루의 끝(KST 04:00)
+    """
+    ann = placeholder.get("scheduled_start")
+    if not (video.get("video_id") and not video.get("cancelled")
+            and (video.get("actual_start") or video.get("state") in ("live", "end"))):
+        return False
+    if not (not placeholder.get("video_id") and placeholder.get("state") == "announced"
+            and not placeholder.get("cancelled") and placeholder.get("host") != "group"
+            and not placeholder.get("platform") and ann):
+        return False
+    vs = _late_start(video)
+    end = preview.day_end(ann)
+    if not (vs and end) or not _participants_overlap(video, placeholder):
+        return False
+    return -SCHEDULED_SUPERSEDE_SEC <= _age_sec(ann, vs) and not _reached(end, vs)
 
 
 def absorb_placeholders(items: list, video: dict) -> list:
@@ -117,7 +152,7 @@ def absorb_placeholders(items: list, video: dict) -> list:
     out = []
     for it in items:
         if (it is not video and not it.get("video_id") and it.get("state") == "announced"
-                and not it.get("cancelled") and _supersedes(video, it)):
+                and not it.get("cancelled") and (_supersedes(video, it) or _late_supersedes(video, it))):
             _carry_collab(video, it)
             continue
         out.append(it)
@@ -382,27 +417,38 @@ def build_preview(
             # (v4.0.8) 창 안 실물이 여럿이면 시각이 가장 가까운 것 — 처음 만난 것을 고르면 영상 처리 순서에 따라
             # 회원 전용 · 합동 정보가 옆 방송(예: 20:00 회원 자리표시 → 20:30 일반 영상)으로 넘어갔다
             # (v4.11.21) 판정은 `_supersedes` — 영상의 게스트도 참여자로 본다
+            # (v4.11.23) 늦게 시작한 영상(`_late_supersedes`)도 후보 — 거리는 영상의 시작 시각 기준
             _hit = min(
-                (it for it in items if _supersedes(it, item)),
-                key=lambda it: abs(_age_sec(it["scheduled_start"], announced_ss)),
+                (it for it in items if _supersedes(it, item) or _late_supersedes(it, item)),
+                key=lambda it: abs(_age_sec(
+                    (_late_start(it) if _late_supersedes(it, item) and not _supersedes(it, item)
+                     else it["scheduled_start"]), announced_ss)),
                 default=None,
             )
             if _hit is not None:
                 _carry_collab(_hit, item)  # _hit 은 items 안의 참조 → 제자리 갱신
                 continue
 
-        # expires_at / first_seen TTL
-        exp = item.get("expires_at")
-        if exp and _reached(exp, now_iso):
-            gone_items.append(preview.to_archive_record(item, now_iso))
-            continue
-        if not exp:
-            fs = item.get("first_seen")
-            if fs and _age_sec(fs, now_iso) >= ANNOUNCED_NO_TIME_TTL_SEC:
+        # (v4.11.23) 시각이 있는 URL 없는 예고 · 플랫폼 예고는 hold_until(그날 끝 KST 04:00 · 플랫폼 03:50)을 기준으로 한다 —
+        # 늦게 시작한 같은 멤버 영상이 흡수할 수 있게 expires_at(예정 +3h) 보다 길게 남긴다. out 은 FSM 이 낸다(여기선 아카이브만).
+        hold = preview.hold_until(item)
+        if hold:
+            if _reached(hold, now_iso):
                 gone_items.append(preview.to_archive_record(item, now_iso))
                 continue
+        else:
+            # expires_at / first_seen TTL
+            exp = item.get("expires_at")
+            if exp and _reached(exp, now_iso):
+                gone_items.append(preview.to_archive_record(item, now_iso))
+                continue
+            if not exp:
+                fs = item.get("first_seen")
+                if fs and _age_sec(fs, now_iso) >= ANNOUNCED_NO_TIME_TTL_SEC:
+                    gone_items.append(preview.to_archive_record(item, now_iso))
+                    continue
 
-        # 살아남음 — FSM (v4a: URL 없는 예고는 시작+2분 search.list 1회 · +1시간 out, D4)
+        # 살아남음 — FSM (v4a: URL 없는 예고는 시작+2분 search.list 1회, D4 · (v4.11.23) out 은 그날 끝 hold_until — +1시간 out 폐지)
         tick = statemachine.derive(item, now_iso, live_seen=None)
         transitions.extend(tick.log)
         if tick.next_state != item["state"]:
@@ -811,9 +857,17 @@ if __name__ == "__main__":
     new_preview_7, trans_7, wakes_7, _g = build_preview(
         channels_cfg, {}, prev_with_expired, now_iso
     )
-    # 아이템이 전부 archive 로 가야 함
-    assert len(new_preview_7["items"]) == 0, f"Expected 0 items, got {len(new_preview_7['items'])}"
-    print(f"  expired announced removed (expires_at passed)")
+    # (v4.11.23) 시각 있는 URL 없는 예고는 expires_at 대신 hold_until(그날 끝 04:00 KST) 기준 — 아직 그날 안이므로 남는다
+    assert len(new_preview_7["items"]) == 1, f"Expected 1 item (hold_until 전), got {len(new_preview_7['items'])}"
+    print(f"  expires_at 지나도 hold_until 전이면 남음 (v4.11.23)")
+    prev_hold_7 = preview.default_preview()
+    prev_hold_7["items"] = [preview.make_item(
+        channel_key="yuno", state="announced", source="x-relay", now_iso="2026-09-08T11:00:00Z",
+        id="pv_exp2", scheduled_start="2026-09-08T12:00:00Z", first_seen="2026-09-08T11:00:00Z",
+    )]
+    new_preview_7b, _t7b, _w7b, _g7b = build_preview(channels_cfg, {}, prev_hold_7, now_iso)
+    assert len(new_preview_7b["items"]) == 0, f"hold_until(09-08 04:00 KST 이후) 인데 남음: {new_preview_7b['items']}"
+    print(f"  hold_until 도달(그날 끝) → archive")
 
     print("\n" + "=" * 70)
     print("✓ Test 8: watching 상태 FSM 전이 → live (live_seen=True)")
@@ -931,8 +985,9 @@ if __name__ == "__main__":
     new_preview_10, trans_10, wakes_10, _g = build_preview(
         channels_cfg, {}, prev_assumed, now_iso_assumed
     )
-    assert len(new_preview_10["items"]) == 0, f"Expected 0 (assumed_live drop), got {len(new_preview_10['items'])}"
-    print(f"  assumed_live (90min elapsed, no video_id) → none, removed")
+    # (v4.11.23) URL 없는 예고의 +1시간 out 폐지 — 그날 끝(hold_until)까지 announced 로 남는다(구 단언: 0개)
+    assert len(new_preview_10["items"]) == 1 and new_preview_10["items"][0]["state"] == "announced",         f"Expected 1 announced (그날 끝까지 유지), got {new_preview_10['items']}"
+    print(f"  assumed_live (90min elapsed, no video_id) → 그날 끝까지 announced 유지 (v4.11.23)")
 
     print("\n" + "=" * 70)
     print("✓ Test 11: ytnotif kind=tunein → 매칭 아이템에 scheduled_start 보강")
@@ -1149,9 +1204,12 @@ if __name__ == "__main__":
     pv17m, *_r = build_preview(channels_cfg_g, {}, {"items": [nourl]}, "2026-09-29T12:03:00Z", search_fn=miss)
     pv17m, *_r = build_preview(channels_cfg_g, {}, pv17m, "2026-09-29T12:30:00Z", search_fn=miss)
     assert calls == ["arale"], f"검색은 1회만: {calls}"
+    # (v4.11.23) +1시간에는 남는다(늦게 시작한 영상 흡수 기한 = 그날 끝 KST 04:00 · 구 단언: +1시간 out)
     pv17o, _t, _w, gone17 = build_preview(channels_cfg_g, {}, pv17m, "2026-09-29T13:00:00Z", search_fn=miss)
+    assert len(pv17o["items"]) == 1 and pv17o["items"][0]["state"] == "announced" and gone17 == [], (pv17o["items"], gone17)
+    pv17o, _t, _w, gone17 = build_preview(channels_cfg_g, {}, pv17o, "2026-09-29T19:00:00Z", search_fn=miss)
     assert pv17o["items"] == [] and len(gone17) == 1, (pv17o["items"], gone17)
-    print("  (v4a D4) URL 없는 예고: +2분 검색 1회(찾으면 video_id+즉시 wake), 못 찾으면 +1시간 out")
+    print("  (v4a D4) URL 없는 예고: +2분 검색 1회(찾으면 video_id+즉시 wake) · (v4.11.23) 그날 끝 KST 04:00 에 아카이브")
 
     # (v4.0.8) 회원 전용 자리표시가 실물에 흡수되면 membership 이어받기
     _real = {"channel_key": "ritsu", "membership": False, "collab_with": None}
@@ -1287,5 +1345,44 @@ if __name__ == "__main__":
     print("✓ (v4.11.21) 외부 영상 게스트 멤버의 자리표시 흡수 — 그 자리 · 수집 둘 다, 취소 표시 · 다른 시각 · 비참여자는 유지")
 
     print("\n" + "=" * 70)
+    # (v4.11.23) 늦게 시작한 영상이 URL 없는 예고를 흡수 · 플랫폼 예고 · 그날 끝 TTL
+    _LA = types.SimpleNamespace  # noqa
+    _ar_ph = preview.make_item(channel_key="arale", state="announced", source="x-relay",
+                               now_iso="2026-12-02T12:00:00Z", title="歌枠", scheduled_start="2026-12-02T21:30:00Z",
+                               id="pvAr1203")
+    def _ar_video(live_state, actual, sched):
+        return _LA(video_id="xXMP1YCricM", channel_id="UCWfF0DB6m_t2CE3KcOOOX7g", title="歌枠", thumbnail="th",
+                   live_state=live_state, scheduled_start=sched, actual_start=actual, actual_end=None,
+                   concurrent_viewers=None)
+    # 아라레 12-03 재현: 06:30 예고(URL 없음) → 74분 늦게 시작한 방송이 자리표시를 흡수 (영상 1개)
+    _r1 = build_preview(channels_cfg_g, {"xXMP1YCricM": _ar_video("live", "2026-12-02T22:44:16Z", "2026-12-02T22:44:16Z")},
+                        {"items": [_ar_ph]}, "2026-12-02T22:50:00Z")[0]["items"]
+    assert len(_r1) == 1 and _r1[0].get("video_id") == "xXMP1YCricM" and _r1[0]["state"] == "live", _r1
+    assert not any(i.get("video_id") is None and i["state"] == "announced" for i in _r1), "자리표시가 남음"
+    # 대조 1: 아직 시작 안 한 영상(upcoming, actual 없음, 예정 ss+74분) → 흡수 안 함 (2개)
+    _r2 = build_preview(channels_cfg_g, {"xXMP1YCricM": _ar_video("upcoming", None, "2026-12-02T22:44:16Z")},
+                        {"items": [_ar_ph]}, "2026-12-02T22:50:00Z")[0]["items"]
+    assert len(_r2) == 2, _r2
+    # 대조 2: 영상 시작이 그날 끝(12-03 19:00Z = KST 12-04 04:00) 이후 — 흡수 안 함
+    _late_v = {"video_id": "xXMP1YCricM", "channel_key": "arale", "state": "live", "actual_start": "2026-12-03T19:00:00Z",
+               "scheduled_start": "2026-12-03T19:00:00Z"}
+    assert not _late_supersedes(_late_v, _ar_ph) and _late_supersedes(dict(_late_v, actual_start="2026-12-03T18:59:00Z"), _ar_ph)
+    # 대조 3: 플랫폼 자리표시는 ±10분 영상이 live 여도 흡수 안 함 (2개)
+    _ig = preview.make_item(channel_key="arale", state="announced", source="x-relay", now_iso="2026-12-02T12:00:00Z",
+                            scheduled_start="2026-12-02T21:30:00Z", platform="instagram",
+                            url="https://www.instagram.com/arale_yumemita", id="pvIg1")
+    _r3 = build_preview(channels_cfg_g, {"xXMP1YCricM": _ar_video("live", "2026-12-02T21:40:00Z", "2026-12-02T21:40:00Z")},
+                        {"items": [_ig]}, "2026-12-02T21:45:00Z")[0]["items"]
+    assert len(_r3) == 2 and any(i.get("platform") == "instagram" for i in _r3), _r3
+    # URL 없는 예고가 예전 expires_at(ss+3h)을 지나도 그날 끝 전이면 남는다
+    _r4 = build_preview(channels_cfg_g, {}, {"items": [_ar_ph]}, "2026-12-03T01:00:00Z")[0]["items"]
+    assert len(_r4) == 1 and _r4[0]["state"] == "announced", _r4
+    # 플랫폼 예고는 KST 03:50(= 12-03 18:50Z 직전 까지) 남고 그 뒤 아카이브
+    _r5 = build_preview(channels_cfg_g, {}, {"items": [_ig]}, "2026-12-03T18:49:00Z")[0]["items"]
+    assert len(_r5) == 1 and _r5[0]["platform"] == "instagram", _r5
+    _r6 = build_preview(channels_cfg_g, {}, {"items": [_ig]}, "2026-12-03T18:50:00Z")
+    assert _r6[0]["items"] == [] and len(_r6[3]) == 1, _r6
+    print("(v4.11.23) 늦게 시작한 영상 흡수(아라레 12-03 재현 · 대조 3종) · 플랫폼 예고 흡수 제외 · 그날 끝 · 03:50 아카이브")
+
     print("SUCCESS: 모든 17개 self-test scenarios passed ✓ (v4a)")
     print("=" * 70)

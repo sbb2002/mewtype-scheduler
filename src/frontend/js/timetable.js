@@ -14,7 +14,7 @@
 //  applyTimetableMarquees(boardEl)     → 블록 제목이 넘치면 한 줄 무한 흐름
 //  closeCardPop()                      → 블록 카드 팝업 닫기
 
-import { formatKST, latePhase } from "./time.js";
+import { formatKST, latePhase, platformName, kstHM } from "./time.js";   // (v4.11.23) 플랫폼 예고 글자 · HH:mm
 import { KING_KEY, KING_RING_LATE, decorateBlock, decoratePopup, decorateCard } from "./king.js";   // (v4.3.1) 노노카 지각 이스터에그
 import { markCopy } from "./longcopy.js";
 import { lineIcon } from "./icons.js";   // 이모지 대신 선 아이콘   // (v4.11.5) 길게 눌러 주소 복사
@@ -294,7 +294,9 @@ function tagsFor(entry, state) {
   if (it.is_premiere && state !== "ended") out.push(goldTag("tt-tag tt-tag--premiere", "프리미어"));   // (v4.11.14) 테두리 대신 금색 태그
   if (isCollab(it)) add("tt-tag--collab", "합동");
   if (it.membership) add("tt-tag--mem", "회원 전용");
-  if (state === "upcoming" && !hasVideo(it)) add("tt-tag--ann", "예고");
+  // (v4.11.23) 플랫폼 예고 — 플랫폼 태그(INSTAGRAM 등)가 「예고」 태그를 대신한다
+  if (it.platform) add("tt-tag--plat", platformName(it.platform));
+  else if (state === "upcoming" && !hasVideo(it)) add("tt-tag--ann", "예고");
   return out;
 }
 
@@ -358,51 +360,61 @@ function showCardPop(entry, state, owner, pin, ctx, rowKey, dated = false) {
   const ch = ctx.channels[it.channel_key] || {};
   const url = hasVideo(it) && it.url ? it.url : null;
 
-  let img;
-  if (url) { img = el("a", "tt-pop__img"); img.href = url; img.target = "_blank"; img.rel = "noopener"; img.setAttribute("aria-label", "YouTube에서 영상 열기"); }
-  else img = el("div", "tt-pop__img");
-  if (it.thumbnail && !it.membership) img.style.backgroundImage = `url("${it.thumbnail}")`;
-  else {
-    img.classList.add("tt-ph");
-    const pa = el("span", "tt-ava tt-ph__ava");
-    if (ch.avatar) pa.style.backgroundImage = `url("${avatarSized(ch.avatar, 176)}")`;
-    img.appendChild(pa);
-  }
-  cpop.appendChild(img);
-
-  const body = el("div", "tt-pop__body");
-  const nm = el("div", "tt-pop__nm");
-  const keys = itemKeys(it, ctx.order);
-  const faces = el("span", "tt-faces");
-  for (const k of keys) {
-    const a = el("span", "tt-face");
-    const c = ctx.channels[k];
-    if (c && c.avatar) a.style.backgroundImage = `url("${avatarSized(c.avatar, 176)}")`;
-    faces.appendChild(a);
-  }
-  nm.append(faces, el("b", "", keys.map((k) => shortName(ctx.channels[k])).join(" · ") || shortName(ch)));
-  for (const t of (state === "live" ? [el("span", "tt-tag tt-tag--live", "LIVE")] : []).concat(tagsFor(entry, state))) nm.appendChild(t);
-  body.appendChild(nm);
-  const rg = el("div", "tt-pop__rg" + (isCancelled(it) ? " is-cx" : ""), rangeLabel(entry, state, dated));
-  if (isCancelled(it)) rg.appendChild(el("span", "tt-pop__cx", "취소됨"));
-  body.appendChild(rg);
-  body.appendChild(dated ? popTitle(it, ctx) : el("div", "tt-pop__ti", titleText(it, ctx)));
-  if (isCancelled(it)) {                          // (v4.11.14) 취소된 예고 — 영상 대신 취소 글
-    if (cxHasTweet(it)) {
-      const btn = el("button", "tt-pop__btn tt-pop__btn--cx", "취소 글 보기");
-      btn.type = "button";
-      btn.addEventListener("click", (e) => { const o = cpopOwner; closeCardPop(); onCancelledTap(e, o || btn, it); });
-      body.appendChild(btn);
-    } else body.appendChild(el("span", "tt-pop__none", "취소된 방송입니다"));
-  } else if (url) {
-    const btn = el("a", "tt-pop__btn", "▶ YouTube에서 보기");
-    btn.href = url; btn.target = "_blank"; btn.rel = "noopener";
-    body.appendChild(btn);
+  if (!dated && state === "upcoming" && !isCancelled(it)) {
+    // (v4.11.23) 예고 블록 팝업 = 오늘 예고 카드와 같은 카드(링 · 시각 · 태그 · 누르면 영상 · 채널 · 플랫폼 주소). 팝업 틀 · 위치 · 닫기는 그대로
+    cpop.classList.add("tt-pop--card");
+    cpop.appendChild(todayCard(entry, "upcoming", ctx, true, rowKey));
   } else {
-    body.appendChild(el("span", "tt-pop__none", "아직 영상 링크가 없습니다"));
+    let img;
+    if (url) { img = el("a", "tt-pop__img"); img.href = url; img.target = "_blank"; img.rel = "noopener"; img.setAttribute("aria-label", "YouTube에서 영상 열기"); }
+    else img = el("div", "tt-pop__img");
+    if (it.thumbnail && !it.membership) img.style.backgroundImage = `url("${it.thumbnail}")`;
+    else {
+      img.classList.add("tt-ph");
+      const pa = el("span", "tt-ava tt-ph__ava");
+      if (ch.avatar) pa.style.backgroundImage = `url("${avatarSized(ch.avatar, 176)}")`;
+      img.appendChild(pa);
+    }
+    cpop.appendChild(img);
+
+    const body = el("div", "tt-pop__body");
+    const nm = el("div", "tt-pop__nm");
+    const keys = itemKeys(it, ctx.order);
+    const faces = el("span", "tt-faces");
+    for (const k of keys) {
+      const a = el("span", "tt-face");
+      const c = ctx.channels[k];
+      if (c && c.avatar) a.style.backgroundImage = `url("${avatarSized(c.avatar, 176)}")`;
+      faces.appendChild(a);
+    }
+    nm.append(faces, el("b", "", keys.map((k) => shortName(ctx.channels[k])).join(" · ") || shortName(ch)));
+    for (const t of (state === "live" ? [el("span", "tt-tag tt-tag--live", "LIVE")] : []).concat(tagsFor(entry, state))) nm.appendChild(t);
+    body.appendChild(nm);
+    const rg = el("div", "tt-pop__rg" + (isCancelled(it) ? " is-cx" : ""), rangeLabel(entry, state, dated));
+    if (isCancelled(it)) rg.appendChild(el("span", "tt-pop__cx", "취소됨"));
+    body.appendChild(rg);
+    body.appendChild(dated ? popTitle(it, ctx) : el("div", "tt-pop__ti", titleText(it, ctx)));
+    if (isCancelled(it)) {                          // (v4.11.14) 취소된 예고 — 영상 대신 취소 글
+      if (cxHasTweet(it)) {
+        const btn = el("button", "tt-pop__btn tt-pop__btn--cx", "취소 글 보기");
+        btn.type = "button";
+        btn.addEventListener("click", (e) => { const o = cpopOwner; closeCardPop(); onCancelledTap(e, o || btn, it); });
+        body.appendChild(btn);
+      } else body.appendChild(el("span", "tt-pop__none", "취소된 방송입니다"));
+    } else if (url) {
+      const btn = el("a", "tt-pop__btn", "▶ YouTube에서 보기");
+      btn.href = url; btn.target = "_blank"; btn.rel = "noopener";
+      body.appendChild(btn);
+    } else if (it.platform && /^https?:\/\//.test(it.url || "")) {   // (v4.11.23) 플랫폼 예고(이후 예고 점 팝업) — 그 플랫폼 주소로
+      const btn = el("a", "tt-pop__btn", `▶ ${platformName(it.platform)}에서 보기`);
+      btn.href = it.url; btn.target = "_blank"; btn.rel = "noopener";
+      body.appendChild(btn);
+    } else {
+      body.appendChild(el("span", "tt-pop__none", "아직 영상 링크가 없습니다"));
+    }
+    cpop.appendChild(body);
+    if (rowKey === KING_KEY) decoratePopup(cpop, img, body, entry, state);   // (v4.3.1) 노노카 행의 팝업에만 — 높이가 정해진 뒤 위치를 재므로 여기서
   }
-  cpop.appendChild(body);
-  if (rowKey === KING_KEY) decoratePopup(cpop, img, body, entry, state);   // (v4.3.1) 노노카 행의 팝업에만 — 높이가 정해진 뒤 위치를 재므로 여기서
   cpop.addEventListener("mouseenter", () => clearTimeout(cpopTimer));
   cpop.addEventListener("mouseleave", () => {
     if (!cpopPinned) { clearTimeout(cpopTimer); cpopTimer = setTimeout(closeCardPop, 150); }
@@ -511,10 +523,14 @@ function blockEl(entry, state, ctx, geo, rowKey) {
     tx.appendChild(el("div", "tt-blk__rel tt-blk__rel--cx", "✕ 취소됨"));
   } else if (state === "upcoming") {   // 2번째 줄 (king.js 가 「지각」 자리로 쓴다). 라이브 · 종료 블록은 빈 줄(.tt-blk__sp)로 제목 높이를 맞춘다
     const min = Math.max(0, Math.round((entry.start - ctx.nowMs) / 60000));
-    // (v4.11.16) 예정 + 10분까지 「준비중」(노랑 점멸) → 그 뒤 「n분 지각」. 전엔 지나자마자 「지각」. 노노카 블록은 king.js 가 글자를 덮어쓴다
+    // (v4.11.16) 예정 + 30분까지 「준비중」(노랑 점멸) → 그 뒤 「n분 지각」 (v4.11.23: 10분 → 30분). 노노카 블록은 king.js 가 글자를 덮어쓴다
+    // (v4.11.23) 플랫폼 예고는 시작 표시가 없다 — 지난 뒤 「HH:mm 예고」(회색, 준비중 · 지각 클래스 없음)
     const lp = latePhase(entry.start, ctx.nowMs);
-    const txt = lp.phase === "late" ? lateText(lp.lateMin) : lp.phase === "prep" ? "준비중" : startsIn(min);
-    tx.appendChild(el("div", "tt-blk__rel" + (lp.phase === "late" ? " is-late" : lp.phase === "prep" ? " is-prep" : ""), txt));
+    const plat = !!it.platform;
+    const txt = plat ? (lp.phase === "before" ? startsIn(min) : `${kstHM(new Date(entry.start).toISOString())} 예고`)
+      : lp.phase === "late" ? lateText(lp.lateMin) : lp.phase === "prep" ? "준비중" : startsIn(min);
+    const cls = plat ? "" : lp.phase === "late" ? " is-late" : lp.phase === "prep" ? " is-prep" : "";
+    tx.appendChild(el("div", "tt-blk__rel" + cls, txt));
   } else tx.appendChild(el("div", "tt-blk__sp"));
   const n = el("div", "tt-blk__n");
   const trk = el("span", "tt-blk__trk");
@@ -977,28 +993,106 @@ function ringPct(startMs, nowMs) {
   return Math.max(0, Math.min(100, Math.round((1 - (startMs - nowMs) / DAY_MS) * 100)));
 }
 /* 예정 링: 1시간 넘게 남으면 24시간 기준으로 차오른다(레인 색). (v4.5.8) 1시간 이내는 분 단위 — 가득 찬 노랑 링이 남은 분에 맞춰
-   12시부터 시계방향으로 비워져 0분에 빈 링(.is-min, --p = 남은 비율). 시작 시각이 지나면 빈 링 — (v4.11.16) 10분까지 「준비중」(.is-prep, 노랑 점멸), 그 뒤 「n분 / 지각」(.is-late).
-   노노카 지각 이스터에그가 붙은 카드(data-king)는 「지각」 대신 king.js 의 KING_RING_LATE. */
+   12시부터 시계방향으로 비워져 0분에 빈 링(.is-min, --p = 남은 비율). 시작 시각이 지나면 — (v4.11.23) 30분까지 모래시계 + 「+n분」(.is-prep), 그 뒤 빈 링 + 멤버 이미지 + 「n분 / 지각」(.is-late).
+   노노카 지각 이스터에그가 붙은 카드(data-king)는 「지각」 대신 king.js 의 KING_RING_LATE. 플랫폼 예고(data-platform)는 빈 링 + 「HH:mm / 예고」(.is-plat). */
+/* (v4.11.23) 도넛 국면 — before(시작 전 · 카운트다운) / prep(지난 뒤 30분까지 · 모래시계) / late(30분 넘김 · 멤버 이미지 + 「n분 지각」) /
+   plat(플랫폼 예고 · 지난 뒤 「HH:mm 예고」, 시작 표시 없음) / king(노노카 카드 · king.js 글자 그대로, 옛 모양). 순수 함수 — selfcheck 용 */
+export function ringMode(start, nowMs, { king = false, platform = false } = {}) {
+  const lp = latePhase(start, nowMs);
+  if (lp.phase === "before") return "before";
+  if (platform) return "plat";
+  if (king) return "king";
+  return lp.phase === "prep" ? "prep" : "late";
+}
+
+/* (v4.11.23) 모래시계 — 카드를 만들 때 한 번 만들고, updateRing 이 모래 rect 의 y · height 와 줄기 y2 만 바꾼다. 색 · 애니메이션은 CSS(.tcard__hg-*). */
+const HG_NS = "http://www.w3.org/2000/svg";
+const HG_GLASS = "M3.6 3 C3.6 9 9 11.6 9.3 14 C9 16.4 3.6 19 3.6 25 L16.4 25 C16.4 19 11 16.4 10.7 14 C11 11.6 16.4 9 16.4 3 Z";
+let hgSeq = 0;
+function hourglassEl() {
+  const id = `hgc-${++hgSeq}`;   // 같은 화면에 카드가 여러 장 — clipPath id 는 카드마다 고유
+  const mk = (tag, attrs, cls) => {
+    const e = document.createElementNS(HG_NS, tag);
+    for (const k in attrs) e.setAttribute(k, String(attrs[k]));
+    if (cls) e.setAttribute("class", cls);
+    return e;
+  };
+  const svg = mk("svg", { viewBox: "0 0 20 28", "aria-hidden": "true" }, "tcard__hg");
+  const defs = mk("defs", {});
+  const cp = mk("clipPath", { id }, "");
+  cp.appendChild(mk("path", { d: HG_GLASS }, ""));
+  defs.appendChild(cp);
+  svg.appendChild(defs);
+  svg.appendChild(mk("path", { d: HG_GLASS }, "tcard__hg-glass"));
+  svg.appendChild(mk("rect", { x: 2, y: 1.2, width: 16, height: 1.8, rx: 0.9 }, "tcard__hg-cap"));
+  svg.appendChild(mk("rect", { x: 2, y: 25, width: 16, height: 1.8, rx: 0.9 }, "tcard__hg-cap"));
+  const sand = mk("g", { "clip-path": `url(#${id})` }, "");
+  sand.appendChild(mk("rect", { x: 2, y: 3.5, width: 16, height: 10.5 }, "tcard__hg-top"));
+  sand.appendChild(mk("rect", { x: 2, y: 25, width: 16, height: 0 }, "tcard__hg-bot"));
+  svg.appendChild(sand);
+  svg.appendChild(mk("line", { x1: 10, y1: 14, x2: 10, y2: 25 }, "tcard__hg-stem"));
+  return svg;
+}
+/* 모래 높이 — t = 지난 분 / 30 (0~1). 위 모래는 y = 3.5 + 10.5t 에서 목(y 14)까지, 아래 모래는 바닥(y 25)에서 10.5t 만큼 쌓인다 */
+function setHourglass(ring, t) {
+  const hg = ring.querySelector(".tcard__hg");
+  if (!hg) return;
+  const topY = 3.5 + 10.5 * t, botH = 10.5 * t, botY = 25 - botH;
+  const top = hg.querySelector(".tcard__hg-top"), bot = hg.querySelector(".tcard__hg-bot"), stem = hg.querySelector(".tcard__hg-stem");
+  if (top) { top.setAttribute("y", topY.toFixed(2)); top.setAttribute("height", (14 - topY).toFixed(2)); }
+  if (bot) { bot.setAttribute("y", botY.toFixed(2)); bot.setAttribute("height", botH.toFixed(2)); }
+  if (stem) stem.setAttribute("y2", botY.toFixed(2));
+  hg.classList.toggle("is-run", t > 0 && t < 1);   // 줄기 흐름은 모래가 흐르는 동안만
+}
+
 function updateRing(card, nowMs) {
   const start = Number(card.dataset.start);
   const ring = card.querySelector(".tcard__ring");
   if (!ring || !isFinite(start)) return;
   const left = start - nowMs;
   const min = Math.max(0, Math.round(left / 60000));
-  const late = left < 0;
-  const lp = latePhase(start, nowMs);   // (v4.11.16) 지난 뒤 10분까지 = prep(「준비중」 노랑 점멸), 그 뒤 = late(「n분 / 지각」)
-  const minute = !late && left <= HOUR_MS;
+  const mode = ringMode(start, nowMs, { king: !!card.dataset.king, platform: !!card.dataset.platform });
+  const lp = latePhase(start, nowMs);   // (v4.11.23) 지난 뒤 30분까지 = prep(모래시계), 그 뒤 = late(멤버 이미지 · 「n분 / 지각」)
+  const minute = mode === "before" && left <= HOUR_MS;
   ring.classList.toggle("is-min", minute);
-  ring.classList.toggle("is-late", late);
-  ring.classList.toggle("is-prep", lp.phase === "prep" && !card.dataset.king);
-  ring.style.setProperty("--p", late ? "0" : minute ? ((left / HOUR_MS) * 100).toFixed(2) : String(ringPct(start, nowMs)));
-  ring.style.setProperty("--rc", minute ? "var(--color-late)" : "var(--lane-color, var(--color-sched))");
-  const b = ring.querySelector("b"), sm = ring.querySelector("small");   // 방송 중 링과 같은 2단: 「n.n시간 / 시작까지」(소수 한 자리 · 정각이면 정수, 1시간 이내는 「n분」), 지나면 「지각」
-  const [lateB, lateS] = card.dataset.king ? KING_RING_LATE : lp.phase === "prep" ? ["준비중", ""] : [`${lp.lateMin}분`, "지각"];   // 노노카 카드는 이스터에그 글자 그대로
-  b.textContent = late ? lateB : minute ? `${min}분` : `${(min / 60).toFixed(min % 60 ? 1 : 0)}시간`;
-  sm.textContent = late ? lateS : "시작까지";
-  ring.classList.toggle("is-dec", !late && b.textContent.includes("."));   // 「23.5시간」은 기본 글자 크기로 도넛 안(46px)을 넘는다
-  card.classList.toggle("tcard--soon", !late && left < SOON_MS);
+  ring.classList.toggle("is-late", mode === "late" || mode === "king");   // 노랑 글자 — 노노카는 king.js 글자 그대로
+  ring.classList.toggle("is-prep", mode === "prep");
+  ring.classList.toggle("is-plat", mode === "plat");
+  ring.classList.toggle("is-cxl", mode === "late");                       // 멤버 이미지 · 글자 그림자 (CSS)
+  const pPrep = mode === "prep" ? ((lp.lateMin / 30) * 100).toFixed(2) : null;   // 노란 채움 = 지난 분 / 30 (12시부터 시계방향)
+  ring.style.setProperty("--p", pPrep != null ? pPrep : mode === "before" ? (minute ? ((left / HOUR_MS) * 100).toFixed(2) : String(ringPct(start, nowMs))) : "0");
+  ring.style.setProperty("--rc", minute || mode === "prep" ? "var(--color-late)" : "var(--lane-color, var(--color-sched))");
+  const b = ring.querySelector("b"), sm = ring.querySelector("small");   // 방송 중 링과 같은 2단: 「n.n시간 / 시작까지」(소수 한 자리 · 정각이면 정수, 1시간 이내는 「n분」)
+  if (mode === "before") {
+    b.textContent = minute ? `${min}분` : `${(min / 60).toFixed(min % 60 ? 1 : 0)}시간`;
+    sm.textContent = "시작까지";
+  } else if (mode === "prep") {
+    b.textContent = "";                                    // 「준비중」 글자 대신 모래시계 — 아래 「+n분」만
+    sm.textContent = `+${lp.lateMin}분`;
+  } else if (mode === "plat") {
+    b.textContent = kstHM(card.dataset.iso || new Date(start).toISOString());   // 플랫폼 예고 — 예정 시각 · 시작 표시 없음
+    sm.textContent = "예고";
+  } else if (mode === "king") {
+    [b.textContent, sm.textContent] = KING_RING_LATE;     // 노노카 카드는 이스터에그 글자 그대로
+  } else {
+    b.textContent = `${lp.lateMin}분`;
+    sm.textContent = "지각";
+  }
+  if (mode === "late") {                                   // 멤버 이미지 — 지각 국면에 들어갈 때 한 번 붙이고, 이후엔 보이기만 CSS 가 토글
+    const who = card.dataset.cxKey;
+    if (who && !ring.querySelector(".tcard__cximg")) {
+      const img = el("i", "tcard__cximg");
+      img.setAttribute("aria-hidden", "true");
+      img.style.backgroundImage = `url("assets/cx/${who}.webp")`;
+      ring.insertBefore(img, ring.firstChild);             // 글자보다 뒤 — 원 밖으로 안 나간다
+    }
+  }
+  if (mode === "prep") {
+    setHourglass(ring, Math.min(1, Math.max(0, lp.lateMin / 30)));
+    ring.setAttribute("aria-label", `준비중 · ${lp.lateMin}분 지남`);
+  } else ring.removeAttribute("aria-label");
+  ring.classList.toggle("is-dec", mode === "before" && !minute && b.textContent.includes("."));   // 「23.5시간」은 기본 글자 크기로 도넛 안(46px)을 넘는다
+  card.classList.toggle("tcard--soon", mode === "before" && left < SOON_MS);
 }
 
 /* 방송 중 경과 링: 12시부터 시계방향으로 60분간 채워지고, 다음 60분은 같은 방향으로 비워진다(2시간 주기 반복).
@@ -1026,12 +1120,17 @@ function todayCard(entry, state, ctx, big, laneKey) {
     a.classList.add("tcard--cx");
     if (!SEEN_CX.has(it.id)) { SEEN_CX.add(it.id); a.classList.add("is-cx-in"); }   // 이 화면에서 처음 볼 때만 바뀌는 움직임
   }
-  const url = hasVideo(it) && it.url ? it.url : (ctx.channels[it.channel_key] || {}).channel_url || "#";
+  // (v4.11.23) 플랫폼 예고는 플랫폼 주소(item.url)로 간다 — 영상이 없으면 전엔 YouTube 채널로 갔다
+  const url = it.platform && /^https?:\/\//.test(it.url || "") ? it.url
+    : hasVideo(it) && it.url ? it.url : (ctx.channels[it.channel_key] || {}).channel_url || "#";
   a.href = url; a.target = "_blank"; a.rel = "noopener";
   markCopy(a, it, (ctx.channels[it.channel_key] || {}).channel_url, state, entry.start);
   a.dataset.start = String(entry.start);
   a.dataset.iso = new Date(entry.start).toISOString();
   a.dataset.state = state;
+  if (it.platform) a.dataset.platform = String(it.platform);   // (v4.11.23) ringMode 가 쓴다 — 시작 표시 없는 플랫폼 예고
+  const cxKey = CX_IMG_KEYS.includes(laneKey) ? laneKey : it.channel_key;   // 도넛 안 멤버 이미지 키(취소 도넛 · 지각 도넛 공용)
+  if (CX_IMG_KEYS.includes(cxKey)) a.dataset.cxKey = cxKey;
 
   const th = thumbEl(it, "tcard__th", ctx);
   if (isCollab(it)) {
@@ -1084,7 +1183,7 @@ function todayCard(entry, state, ctx, big, laneKey) {
   }
   // 태그는 합동 · 회원 전용만 (종료 · 예고 태그는 쓰지 않음). 모자라면 다음 줄로 내려간다.
   for (const t of tagsFor(entry, state)) {
-    if (t.classList.contains("tt-tag--collab") || t.classList.contains("tt-tag--mem") || t.classList.contains("tt-tag--premiere")) when.appendChild(t);
+    if (t.classList.contains("tt-tag--collab") || t.classList.contains("tt-tag--mem") || t.classList.contains("tt-tag--premiere") || t.classList.contains("tt-tag--plat")) when.appendChild(t);   // (v4.11.23) 플랫폼 태그도 날짜 옆
   }
   const main = el("div", "tcard__main");
   main.appendChild(when);
@@ -1108,6 +1207,7 @@ function todayCard(entry, state, ctx, big, laneKey) {
   } else if (state === "upcoming") {                 // 남은 시간 링은 이미지가 아니라 제목 영역 오른쪽에
     const ring = el("div", "tcard__ring tcard__ring--up");
     const t = el("span");
+    if (!it.platform) t.appendChild(hourglassEl());   // (v4.11.23) 지난 뒤 30분까지 모래시계 — 플랫폼 예고는 시작 표시가 없어 안 만든다
     t.append(el("b"), el("small"));
     ring.appendChild(t);
     body.appendChild(ring);
@@ -1346,6 +1446,7 @@ export function tickTimetable(boardEl, nowMs) {
   const grid = boardEl.querySelector(".tt__grid");
   if (grid) positionNow(grid, nowMs);
   for (const card of boardEl.querySelectorAll(".tcard--upcoming:not(.tcard--cx)")) updateRing(card, nowMs);
+  if (cpop) for (const card of cpop.querySelectorAll(".tcard--upcoming:not(.tcard--cx)")) updateRing(card, nowMs);   // (v4.11.23) 열린 예고 팝업(= 예고 카드)의 도넛도 같이
   for (const card of boardEl.querySelectorAll(".tcard--live")) updateLiveRing(card, nowMs);
   const de = boardEl.__ttDe;
   const roll = typeof de === "number" && nowMs >= de;

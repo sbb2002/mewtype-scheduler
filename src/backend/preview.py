@@ -125,6 +125,7 @@ def make_item(
     item["title_ko"] = fields.get("title_ko")
     item["needs_tl"] = fields.get("needs_tl", bool(fields.get("title")) and not fields.get("title_ko"))
     item["url"] = fields.get("url")
+    item["platform"] = fields.get("platform")   # (v4.11.23) 플랫폼 예고 — instagram 등, 없으면 None (계약 A)
     item["video_id"] = fields.get("video_id")
     item["thumbnail"] = fields.get("thumbnail")
     item["scheduled_start"] = fields.get("scheduled_start")
@@ -387,18 +388,48 @@ _KST = timezone(timedelta(hours=9))
 DAY_EDGE_HOUR_KST = 4   # 프론트 「오늘」 구간 경계(timetable.js 와 같은 04:00)
 
 
-def cancel_until(item: dict) -> str | None:
-    """취소된 예고를 남겨 둘 마지막 시각(UTC ISO) — 예정 시각(없으면 취소 시각)이 속한 「하루」(KST 04:00 ~ 다음 04:00)의 끝."""
-    base = item.get("scheduled_start") or ((item.get("cancelled") or {}).get("at"))
-    if not base:
+def day_end(iso: str | None) -> str | None:
+    """(v4.11.23) iso 가 속한 「하루」(KST 04:00 ~ 다음 04:00)의 끝(UTC ISO). 파싱 실패 · None → None."""
+    if not iso:
         return None
     try:
-        dt = datetime.fromisoformat(base.replace("Z", "+00:00")).astimezone(_KST)
+        dt = datetime.fromisoformat(iso.replace("Z", "+00:00")).astimezone(_KST)
     except (ValueError, AttributeError):
         return None
     day = (dt - timedelta(hours=DAY_EDGE_HOUR_KST)).date()
     end = datetime(day.year, day.month, day.day, DAY_EDGE_HOUR_KST, tzinfo=_KST) + timedelta(days=1)
     return end.astimezone(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+
+
+def cancel_until(item: dict) -> str | None:
+    """취소된 예고를 남겨 둘 마지막 시각(UTC ISO) — 예정 시각(없으면 취소 시각)이 속한 「하루」(KST 04:00 ~ 다음 04:00)의 끝."""
+    base = item.get("scheduled_start") or ((item.get("cancelled") or {}).get("at"))
+    return day_end(base)
+
+
+# (v4.11.23) 플랫폼 예고(인스타 라이브 등 — YouTube 가 아닌 곳)는 시작 · 종료 신호가 없어 예고만 남기고
+# 그날 KST 03:50 에 내린다. 04:00 날짜 경계 앞 10분 — light 틱(10분 간격)이 04:00 전에 확실히 내리려고.
+PLATFORM_END_LEAD_SEC = 10 * 60
+
+
+def platform_until(item: dict) -> str | None:
+    """(v4.11.23) 플랫폼 예고를 내릴 시각(UTC ISO) = 예정 시각이 속한 하루의 끝 − 10분(KST 03:50)."""
+    end = day_end(item.get("scheduled_start"))
+    if not end:
+        return None
+    dt = datetime.fromisoformat(end.replace("Z", "+00:00")) - timedelta(seconds=PLATFORM_END_LEAD_SEC)
+    return dt.strftime("%Y-%m-%dT%H:%M:%SZ")
+
+
+def hold_until(item: dict) -> str | None:
+    """(v4.11.23) URL 없는 예고를 남겨 둘 마지막 시각(UTC ISO). 늦게 시작한 같은 멤버 영상이 흡수할 수 있는 기한.
+    플랫폼 예고 = platform_until, 그 밖 = 예정 시각이 속한 하루의 끝(KST 04:00).
+    예정 시각이 없거나 time_tbd 면 None — 이 경우 기존 TTL(expires_at) 규칙을 그대로 쓴다."""
+    if not item.get("scheduled_start") or item.get("time_tbd"):
+        return None
+    if item.get("platform"):
+        return platform_until(item)
+    return day_end(item.get("scheduled_start"))
 
 
 def cancel_expired(item: dict, now_iso: str) -> bool:
@@ -465,6 +496,17 @@ if __name__ == "__main__":
     assert not cancel_expired(_c, "2026-11-15T18:59:59Z") and cancel_expired(_c, "2026-11-15T19:00:00Z")
     assert cancel_expired({}, now)
     print("✓ (v4.11.14) cancel_until · cancel_expired")
+
+    # Test (v4.11.23): day_end · platform_until · hold_until
+    assert day_end("2026-12-02T21:30:00Z") == "2026-12-03T19:00:00Z"       # KST 12-03 06:30 → 12-04 04:00
+    assert day_end("2026-12-02T18:30:00Z") == "2026-12-02T19:00:00Z"       # KST 12-03 03:30 → 12-03 04:00
+    assert day_end(None) is None and day_end("not-a-date") is None
+    assert platform_until({"scheduled_start": "2026-11-28T14:00:00Z", "platform": "instagram"}) == "2026-11-28T18:50:00Z"  # KST 11-29 03:50
+    assert hold_until({"scheduled_start": "2026-12-02T21:30:00Z"}) == "2026-12-03T19:00:00Z"
+    assert hold_until({"scheduled_start": "2026-11-28T14:00:00Z", "platform": "instagram"}) == "2026-11-28T18:50:00Z"
+    assert hold_until({"scheduled_start": "2026-12-02T21:30:00Z", "time_tbd": True}) is None
+    assert hold_until({"scheduled_start": None}) is None
+    print("✓ (v4.11.23) day_end · platform_until · hold_until")
 
     # Test 1b: (v4a) 같은 tick·같은 채널 두 영상 → id 다름 / ensure_unique_ids
     a = make_item(channel_key="arale", state="upcoming", source="api", now_iso=now, video_id="V1")

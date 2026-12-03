@@ -93,7 +93,7 @@ devpapers 문서는 `git show origin/devpapers:docs/ARCHITECTURE.md` 로 읽거�
    PubSub 수신은 운영 중이다(멤버 알림 → 즉시 wake, 구독은 매일 갱신). env `WEBSUB_REPLACE_RSS` 가 1 이면 light 틱이 RSS · 신곡 감지를 생략하고 일일 baseline 만 안전망으로 남는데,
    **운영값은 0 — 알림과 10분 RSS 폴링이 같이 돈다**(2026-10-26 Cloud Run `mewtype-backend-00184` env 로 확인). 1 로 바꾸려면 `deploy/env.sh` 에 넣고 재배포.
 2. **상태** `none|announced|upcoming|watching|live|end`(+ 아카이브 신호 `out`). wake 간격(`statemachine.py` 상수):
-   watching = 예정 20분 전부터 3분 간격 · live = 시작 후 60분까지 10분, 그 뒤 5분 · end 창 30분 동안 5분. URL 없는 예고 = 시작 +2분 `search.list` 1회, +1h 까지 못 오르면 `out`.
+   watching = 예정 20분 전부터 3분 간격 · live = 시작 후 60분까지 10분, 그 뒤 5분 · end 창 30분 동안 5분. URL 없는 예고 = 시작 +2분 `search.list` 1회, 그날 끝(KST 04:00, 플랫폼 예고는 03:50)까지 못 오르면 `out`(v4.11.23 — 구 +1시간 out 폐지).
 3. **트윗 · 알림 인입** — 폰이 `/ingest` 로 보낸 알림을 표시명으로 가른다: 공식 계정 → 일일 스케줄(예고) 또는 소식 · 개인 5인 → 개인 트윗(+ 예고 판정) ·
    게임 계정 → 행사 배너 판정. 원문은 tweet id 가 있으면 vxtwitter/fxtwitter 결과를 정본으로 쓴다. 상세 `docs/INGEST_FLOW.md` · `docs/SPEC.md` §8.11.
    **빠진 트윗 · 자기 답글**(v4.9.0): 폰이 빠뜨리거나 자기 답글은 알림이 안 오므로, 접수 서비스 `/gap-check` 가 1분마다 멤버 5명의 최근 글을 훑어 보충 작업(`/gap-fill`)으로 넣는다(일반 글은 게시 7분 뒤, 자기 답글은 바로). 자기 답글은 `reply_to_id` 로 원글에 이어 붙이고, 글타래 수명은 가장 늦은 글 + 48h. 명세 `docs/SPEC.md` 계약 I.
@@ -110,6 +110,9 @@ devpapers 문서는 `git show origin/devpapers:docs/ARCHITECTURE.md` 로 읽거�
 - **같은 방송 판정 시각 창 = ±45분**(`preview.match_item` · `preview_build.SCHEDULED_SUPERSEDE_SEC`).
 - **운영자 · 트윗이 정한 예정 시각은 YouTube 예약 시각이 실제로 바뀔 때만 API 를 따른다**(v4.7.2, 예고마다 `auto_edit`) — `docs/SPEC.md` 「예고 자동 수정 권한 · 운영자 지정 시각」.
 - **트윗 수명 = X 게시 시각 + 48h**(`xtweet.TTL_HOURS`, 게시 시각을 모르면 받은 시각 + 48h).
+- **URL 없는 예고는 그날 끝까지 남긴다**(v4.11.23): 시각 있는 URL 없는 예고는 예정 시각이 속한 하루의 끝(KST 04:00)까지 announced 로 남고, 그 사이 늦게 시작한 같은 멤버 영상(시작이 예정 −45분 ~ 그날 끝)이 흡수한다(`preview_build._late_supersedes`).
+- **플랫폼 예고**(v4.11.23): YouTube 가 아닌 곳(인스타 라이브 등) 예고는 `platform` 필드로 **예고만** 올린다 — 시작 표시(준비중 · 지각 · LIVE)는 없고, 영상에 흡수되지 않으며, KST 03:50 에 내린다. 감지 = `xtweet.detect_platform`.
+- **지각 기준 = 예정 시각 +30분**(v4.11.23, 전 10분): 30분까지 「준비중」(도넛 = 모래시계), 그 뒤 「n분 지각」(도넛 = 멤버 이미지). 기준 상수 `time.PREP_MS`.
 - **새 LLM 판정은 근거 필수**(운영자 지시) — 원문 그대로의 근거 구절을 받고, 근거가 없거나 원문에 없으면 그 판정을 버리고 다시 묻는다.
   지금 적용된 판정: `announces_own_broadcast` · `notice_categories` · `live_info` · `banner_scope` · `banner_extract`(`participation` · `broadcast_change_targets` 는 아직 근거 검사 없음 — `reason` 만).
   자동 판단은 ops `llm_actions.json` 에 기록되고 관리 페이지에서 반려 · 재판단 · 사용자 판단할 수 있다.

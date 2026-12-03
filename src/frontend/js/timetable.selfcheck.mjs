@@ -2,7 +2,7 @@
  * timetable.js 순수 헬퍼 자동 테스트 (v4.1.0).
  * node timetable.selfcheck.mjs 로 실행. 프레임워크 없음. (DOM 접근 함수는 호출하지 않는다)
  */
-import { dayWindow, classify, itemKeys, swipeDecision, dragFollow, planLater, laterCounts, layoutRow, isMorning } from "./timetable.js";   // (v4.9.6) planLater · laterCounts 추가
+import { dayWindow, classify, itemKeys, swipeDecision, dragFollow, planLater, laterCounts, layoutRow, isMorning, ringMode } from "./timetable.js";   // (v4.9.6) planLater · laterCounts 추가 · (v4.11.23) ringMode
 
 let n = 0;
 function assert(cond, msg) {
@@ -172,6 +172,21 @@ assert(P2.far.length === 1 && P2.far[0].entries[0].item.video_id === "s3", "토 
   assert(isMorning(at("2026-11-25T07:00:00+09:00", { actual_start: "2026-11-25T11:20:00+09:00" }), kst("2026-11-25T11:20:00")), "예고 07:00 · 실제 11:20 시작 = 예고 시작 기준이라 아침");
   assert(!isMorning(at("2026-11-25T07:00:00+09:00", { time_tbd: true })), "시각 미정 = 아침 아님");
   assert(isMorning({}, kst("2026-11-25T06:00:00")) && !isMorning({}, NaN), "예고 시각이 없으면 실제 시작으로 · 둘 다 없으면 아님");
+}
+
+// (v4.11.23) 도넛 국면 — 0~30분 모래시계(prep) · 30분 넘김 지각(late) · 플랫폼 예고는 지각 아님(plat) · 노노카는 옛 모양(king)
+{
+  const S = Date.parse("2026-12-02T21:30:00Z");   // 아라레 06:30 KST 예고 기준
+  const at = (min) => S + min * 60000;
+  assert(ringMode(S, at(-5)) === "before", "시작 5분 전 = before(카운트다운)");
+  assert(ringMode(S, at(0)) === "before", "정각 = before");
+  assert(ringMode(S, at(5)) === "prep" && ringMode(S, at(30)) === "prep", "+5분 · 정확히 +30분 = prep(모래시계)");
+  assert(ringMode(S, at(31)) === "late", "+31분 = late(지각 · 멤버 이미지)");
+  assert(ringMode(S, at(40), { platform: true }) === "plat", "플랫폼 예고 +40분 = plat(지각 아님)");
+  assert(ringMode(S, at(5), { platform: true }) === "plat", "플랫폼 예고 +5분도 준비중 아님 = plat");
+  assert(ringMode(S, at(-5), { platform: true }) === "before", "플랫폼 예고 시작 전 = before(카운트다운 그대로)");
+  assert(ringMode(S, at(40), { king: true }) === "king", "노노카 카드 +40분 = king(옛 글자)");
+  assert(ringMode(S, at(10), { king: true }) === "king", "노노카 카드 +10분도 king(KING_RING_LATE 글자 그대로)");
 }
 
 console.log(`\n✅ 모두 통과: ${n}/${n}`);

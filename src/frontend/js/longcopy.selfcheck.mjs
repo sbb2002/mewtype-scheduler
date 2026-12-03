@@ -7,6 +7,10 @@ const V = "https://www.youtube.com/watch?v=abc";
 assert.deepEqual(copyTarget({ video_id: "abc", url: V }, CH), { url: V, kind: "video" });
 assert.deepEqual(copyTarget({ url: CH }, CH), { url: CH, kind: "channel" });          // 영상 미확정 = 채널 주소
 assert.deepEqual(copyTarget({ video_id: "abc" }, CH), { url: CH, kind: "channel" });  // 주소가 비면 채널
+// (v4.11.23) 플랫폼 예고 — 플랫폼 주소, 주소가 안 맞으면 채널 주소
+const IG = "https://www.instagram.com/arale_yumemita";
+assert.deepEqual(copyTarget({ platform: "instagram", url: IG }, CH), { url: IG, kind: "platform" });
+assert.deepEqual(copyTarget({ platform: "instagram", url: "javascript:x" }, CH), { url: CH, kind: "channel" });
 assert.equal(copyTarget({}, ""), null);
 assert.equal(copyTarget({ url: "#" }, undefined), null);
 assert.equal(copyTarget({ video_id: "x", url: "javascript:alert(1)" }, undefined), null);

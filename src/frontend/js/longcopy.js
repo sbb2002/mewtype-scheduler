@@ -19,6 +19,7 @@ const KEEP_CLEAR = ".tcard__main,.tcard__ring,.tcard__pills,.tcard__collab,.card
 /** 복사할 주소 고르기(순수) — 영상이 확정된 예고는 영상 주소, 아니면 채널 주소. 쓸 주소가 없으면 null */
 export function copyTarget(item, channelUrl) {
   const it = item || {};
+  if (it.platform && /^https?:\/\//.test(it.url || "")) return { url: it.url, kind: "platform" };   // (v4.11.23) 플랫폼 예고 — 플랫폼 주소
   if (it.video_id && /^https?:\/\//.test(it.url || "")) return { url: it.url, kind: "video" };
   const url = channelUrl || it.url || "";
   return /^https?:\/\//.test(url) ? { url, kind: "channel" } : null;
@@ -277,8 +278,10 @@ export function maybeShowCopyTip() {
 
 function finish(s, ok) {
   if (ok) {
-    const ch = s.target.dataset.copyKind === "channel";
-    toast(s, "ok", ch ? "채널 주소를 복사했어요" : "영상 주소를 복사했어요", ch ? "아직 영상 주소가 없어요" : "");
+    const kind = s.target.dataset.copyKind;
+    const ch = kind === "channel";
+    const pf = kind === "platform";   // (v4.11.23) 플랫폼 예고 — 영상 · 채널이 아니라 「주소」
+    toast(s, "ok", ch ? "채널 주소를 복사했어요" : pf ? "주소를 복사했어요" : "영상 주소를 복사했어요", ch ? "아직 영상 주소가 없어요" : "");
   } else {
     toast(s, "fail", "주소를 복사하지 못했어요", "브라우저가 막았어요. 다시 길게 눌러 주세요");
   }
