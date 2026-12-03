@@ -506,7 +506,7 @@ def summary_text(result: dict, now_iso: str) -> str:
     tallies: dict[str, int] = {}
     for tok in result.get("log", []):
         for mark in ("→watching", "→live", "→end", "end→out", "end-recover→live", "watching-demote",
-                     "nourl-drop", "nourl-search-hit", "nourl-search-miss"):  # (v4a) out·D4·D6 토큰
+                     "nourl-dayend", "nourl-search-hit", "nourl-search-miss"):  # (v4a) out·D4·D6 토큰 (v4.11.23: nourl-drop → nourl-dayend)
             if mark in tok:
                 tallies[mark] = tallies.get(mark, 0) + 1
                 break

@@ -33,13 +33,13 @@ export function formatKST(iso, opts = {}) {
 
 const DAY_MS = 86400000;
 
-// (v4.11.16) 예정 시각 + 10분까지는 「준비중」(노란 글자, 느린 점멸) — 그 뒤부터 「n분 지각」. 전엔 5분 유예 + 「곧 시작」(옛 카드)
-// · 유예 없음(오늘 보드)으로 둘이 달랐다. 오늘 보드(timetable.js)와 이후 예고 카드(render.js)가 이 값 하나를 쓴다.
-export const PREP_MS = 10 * 60000;
+// (v4.11.23) 예정 시각 + 30분까지 = 준비(prep), 그 뒤 = 지각(late). 전엔 10분(v4.11.16).
+// 오늘 보드(timetable.js)와 이후 예고 카드(render.js)가 이 값 하나를 쓴다.
+export const PREP_MS = 30 * 60000;
 const LATE_GRACE_MS = PREP_MS;
 
 /**
- * (v4.11.16) 예정 시각 기준 지각 국면. "before" = 아직 전 · "prep" = 지났지만 10분 이내(준비중) · "late" = 10분 넘김(지각).
+ * (v4.11.23) 예정 시각 기준 지각 국면. "before" = 아직 전 · "prep" = 지났지만 30분 이내(준비중) · "late" = 30분 넘김(지각).
  * @param {number} startMs
  * @param {number} nowMs
  * @returns {{phase: "before"|"prep"|"late", lateMin: number}} lateMin = 지난 분(내림, late 때만 의미)
@@ -52,7 +52,7 @@ export function latePhase(startMs, nowMs = Date.now()) {
 
 /**
  * Generate relative time label for a scheduled start time (v3).
- * 지각(> +10분) → "{n}분 지각" / 0~10분 지남 → "준비중" / < 60초 → "곧 시작" / 오늘(같은 KST 날짜) → "{h}시간 {m}분 후" /
+ * 지각(> +30분, v4.11.23) → "{n}분 지각" / 0~30분 지남 → "준비중" / < 60초 → "곧 시작" / 오늘(같은 KST 날짜) → "{h}시간 {m}분 후" /
  * 7일 이내(오늘 아님) → "D-{n} {HH}:{mm}" / 그 외 → "{YYYY}-{MM}-{DD} {HH}:{mm}"
  * @param {string} iso - ISO UTC string for scheduled_start
  * @param {number} nowMs - Current time in milliseconds (default: Date.now())
@@ -63,7 +63,7 @@ export function relativeLabel(iso, nowMs = Date.now()) {
   const nowTime = new Date(nowMs);
   const deltaMs = startTime.getTime() - nowTime.getTime();
 
-  // 지각(10분 넘김) → 「n분 지각」, (v4.11.16) 지났지만 10분 이내 → 「준비중」
+  // (v4.11.23) 지각(30분 넘김) → 「n분 지각」, 지났지만 30분 이내 → 「준비중」
   if (deltaMs < -LATE_GRACE_MS) return lateLabel(-deltaMs);
   if (deltaMs < 0) return "준비중";
 
@@ -132,12 +132,40 @@ function lateLabel(overMs) {
 }
 
 /**
- * scheduled_start를 LATE_GRACE_MS(10분) 넘게 지났는지 여부 (지각 표시 스타일 토글용).
+ * scheduled_start를 LATE_GRACE_MS(30분, v4.11.23) 넘게 지났는지 여부 (지각 표시 스타일 토글용).
  * @param {string} iso
  * @param {number} nowMs
  */
 export function isLate(iso, nowMs = Date.now()) {
   return new Date(iso).getTime() - nowMs < -LATE_GRACE_MS;
+}
+
+/**
+ * (v4.11.23) 플랫폼 예고(인스타 라이브 등 YouTube 가 아닌 곳)의 태그 글자. 백엔드 platform 값을 대문자로 — 모르는 값도 그대로 대문자.
+ * @param {string} platform
+ */
+export function platformName(platform) {
+  const map = { instagram: "INSTAGRAM", bilibili: "BILIBILI", twitch: "TWITCH", tiktok: "TIKTOK", twitcasting: "TWITCASTING" };
+  return map[platform] || String(platform || "").toUpperCase();
+}
+
+/**
+ * (v4.11.23) KST 시·분만 「HH:mm」 — 플랫폼 예고의 예정 시각 표시용.
+ * @param {string} iso - ISO UTC string
+ */
+export function kstHM(iso) {
+  return formatKST(iso).slice(6);   // formatKST = "MM/DD HH:mm"
+}
+
+/**
+ * (v4.11.23) 플랫폼 예고의 시각 줄 — 시작 전은 relativeLabel(카운트다운), 지난 뒤는 「HH:mm 예고」(시작 표시 없음 · 지각 아님).
+ * @param {string} iso - ISO UTC string for scheduled_start
+ * @param {number} nowMs
+ */
+export function platformRel(iso, nowMs = Date.now()) {
+  const t = new Date(iso).getTime();
+  if (!(t <= nowMs)) return relativeLabel(iso, nowMs);
+  return `${kstHM(iso)} 예고`;
 }
 
 /**

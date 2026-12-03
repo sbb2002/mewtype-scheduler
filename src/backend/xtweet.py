@@ -23,6 +23,7 @@ from __future__ import annotations
 
 import hashlib
 import re
+import unicodedata
 from datetime import datetime, timedelta, timezone
 
 from .xrelay import JST, YT_VIDEO_RE, normalize, _TOMORROW_WORD
@@ -473,20 +474,22 @@ def _expires_at(start_jst: datetime, *, time_tbd: bool, members_only: bool) -> s
 
 
 def parse_schedule(text: str, *, channel_key: str, tag: str | None, now_iso: str,
-                   handle: str = "") -> dict | None:
+                   handle: str = "", platform_kw: bool = False) -> dict | None:
     """개인 트윗이 방송 예고면 preview 아이템 (v3 schema), 아니면 None (배지만).
 
     (v3) state="announced", source="personal" 로 설정.
     게이트: `配信` 계열 키워드 AND (구체 미래 날짜[시각 옵션] OR 온전한 YT URL).
     오탐 가드: 남의 리트윗 / 후기(과거 시각 + 미래마커 없음) / 날짜·URL 둘 다 없음.
     URL 만 있고 날짜 없음 → None (§3 특례 — RSS 가 그 영상을 잡는다).
+    `platform_kw`: (v4.11.23) 호출부가 `detect_platform` 으로 플랫폼 방송(인스타 라이브 등)을 이미 찾았으면
+    그것을 `配信` 계열 키워드로 친다 — 11-28 아라레 「本日23:00〜 … ｲﾝｽﾀﾗｰｲﾌﾞ」 에는 配信 이 없다. 나머지 게이트는 그대로.
     """
     if not text:
         return None
     t = normalize(text)
     if _HANDLE_HEAD_RE.match(t):
         return None
-    if not _SCHED_KW_RE.search(t):
+    if not platform_kw and not _SCHED_KW_RE.search(t):
         return None
 
     now = _parse_iso(now_iso) or datetime.now(UTC)
@@ -557,6 +560,51 @@ def parse_schedule(text: str, *, channel_key: str, tag: str | None, now_iso: str
     )
 
 
+# ═══ (v4.11.23) YouTube 가 아닌 플랫폼 예고 — 인스타 라이브 등 ═══════════
+#   시작 · 종료 신호를 받을 수 없어 예고만 올리고 KST 03:50 에 내린다(preview.hold_until). 계약 A `platform`.
+
+PLATFORMS = ("instagram", "bilibili", "twitch", "tiktok", "twitcasting")
+_PLATFORM_HOSTS = {
+    "instagram.com": "instagram",
+    "bilibili.com": "bilibili", "b23.tv": "bilibili",
+    "twitch.tv": "twitch",
+    "tiktok.com": "tiktok",
+    "twitcasting.tv": "twitcasting",
+}
+_PLATFORM_URL_RE = re.compile(r"https?://[A-Za-z0-9._~:/?#\[\]@!$&'()*+,;=%-]+")
+_PLATFORM_KW_RE = [   # (platform, 키워드) — NFKC 뒤 대소문자 무시. 인스타는 「インスタ」 뒤 0~3자 안에 라이브 표기
+    ("instagram", re.compile(r"(?:インスタ|instagram).{0,3}?(?:ライブ|ラーイブ|ラ-イブ|live|配信)", re.I)),
+    ("tiktok", re.compile(r"tiktok.{0,3}?(?:ライブ|live|配信)", re.I)),
+    ("twitch", re.compile(r"twitch", re.I)),
+    ("bilibili", re.compile(r"bilibili|ビリビリ|b站", re.I)),
+    ("twitcasting", re.compile(r"ツイキャス|twitcasting", re.I)),
+]
+
+
+def detect_platform(text: str) -> tuple[str | None, str | None]:
+    """(v4.11.23) 작성자 본문(raw, 인용문 제외)에서 YouTube 가 아닌 플랫폼 예고를 찾는다 → (platform, url).
+
+    1. 본문에 YouTube 영상 URL(xrelay.YT_VIDEO_RE)이 있으면 항상 (None, None) — YouTube 경로가 우선.
+    2. 본문 URL 중 호스트로 판정(첫 매치) — url 은 원문 그대로(끝 구두점 제외).
+    3. URL 이 없으면 키워드(NFKC 뒤: 반각 ｲﾝｽﾀﾗｰｲﾌﾞ → 전각 インスタラーイブ 로 잡힌다).
+    해당 없으면 (None, None)."""
+    if not text:
+        return None, None
+    t = unicodedata.normalize("NFKC", text)
+    if YT_VIDEO_RE.search(t):
+        return None, None
+    for m in _PLATFORM_URL_RE.finditer(t):
+        u = m.group(0).rstrip(".,);:!")
+        host = re.sub(r"^https?://", "", u).split("/")[0].split(":")[0].lower()
+        for dom, plat in _PLATFORM_HOSTS.items():
+            if host == dom or host.endswith("." + dom):
+                return plat, u
+    for plat, rx in _PLATFORM_KW_RE:
+        if rx.search(t):
+            return plat, None
+    return None, None
+
+
 # ═══ v3 — preview.json 아이템 머지 ═════════════════════════════════════
 #   개인 트윗 예고를 preview 아이템으로 변환·병합.
 #   계약: docs/plan/v3_impl_spec.md §2 (WP-8)
@@ -592,6 +640,11 @@ def merge_personal_schedule(prev_items: list[dict], inc: dict, now_iso: str) -> 
     # video_id 우선 (없으면 새 값)
     if inc.get("video_id"):
         cur["video_id"] = inc["video_id"]
+
+    # (v4.11.23) 플랫폼 예고가 URL 없는 예고에 매치되면 platform · url 을 붙인다. 영상(video_id)이 있는 항목은 그대로 둔다.
+    if inc.get("platform") and not cur.get("video_id"):
+        cur["platform"] = inc["platform"]
+        cur["url"] = inc.get("url") or cur.get("url")
 
     # info_at 최신이면 시각 정보 업데이트
     # (v4.7.2) 자동 수정 권한이 X&YT 일 때만 — YT · 수동 권한의 예고는 트윗으로 시각을 바꾸지 않는다
@@ -1626,5 +1679,29 @@ if __name__ == "__main__":
     assert _pa["reply_to_id"] == "2113851579740963041"
     assert parse("일반", title="x", tag="tweet-2113851584719561114", channel_key="ritsu", now_iso=_NOW)["reply_to_id"] is None
     print("[OK] 자기 답글 · 글타래 수명(D12) · 상시 조사 후보 규칙(7분 · 자기 답글 즉시 · 상한 없음 · 48h)")
+
+    # (v4.11.23) detect_platform · 플랫폼 예고 병합
+    _ig_raw = "本日23:00〜✨️ ちょとだけはなす！ｲﾝｽﾀﾗｰｲﾌﾞ✨️ https://www.instagram.com/arale_yumemita"
+    assert detect_platform(_ig_raw) == ("instagram", "https://www.instagram.com/arale_yumemita"), detect_platform(_ig_raw)
+    assert detect_platform("本日22時からインスタライブ！") == ("instagram", None)
+    assert detect_platform("インスタもフォローしてね") == (None, None)
+    assert detect_platform("https://www.youtube.com/watch?v=abcdefghijk インスタ https://www.instagram.com/x") == (None, None)
+    assert detect_platform("https://live.bilibili.com/123 21時〜") == ("bilibili", "https://live.bilibili.com/123")
+    assert detect_platform("今夜 https://www.instagram.com/arale_yumemita。") == ("instagram", "https://www.instagram.com/arale_yumemita")
+    # (v4.11.23) 11-28 실제 원문엔 配信 이 없다 — 플랫폼을 찾았을 때만 키워드로 쳐서 예고 후보가 된다
+    assert parse_schedule(_ig_raw, channel_key="arale", tag=None, now_iso="2026-11-28T13:19:12Z") is None
+    _ig_row = parse_schedule(_ig_raw, channel_key="arale", tag=None, now_iso="2026-11-28T13:19:12Z", platform_kw=True)
+    assert _ig_row and _ig_row["scheduled_start"] == "2026-11-28T14:00:00Z" and not _ig_row["time_tbd"], _ig_row
+    _ph_ig = preview.make_item(channel_key="arale", state="announced", source="personal", now_iso=_NOW,
+                               scheduled_start="2026-11-28T14:00:00Z", url="https://www.youtube.com/@arale_ch",
+                               info_source="personal", info_at=_NOW, first_seen=_NOW)
+    _ph_sched = dict(_ph_ig, id="pvSched1", url=None)
+    _mg, _ch = merge_personal_schedule([_ph_sched], dict(_ph_ig, platform="instagram",
+                                       url="https://www.instagram.com/arale_yumemita", id="pvNew"), _NOW)
+    assert len(_mg) == 1 and _mg[0]["platform"] == "instagram" and _mg[0]["url"] == "https://www.instagram.com/arale_yumemita", _mg
+    _mv, _ = merge_personal_schedule([dict(_ph_sched, video_id="VID000000AB", url="https://www.youtube.com/watch?v=VID000000AB")],
+                                     dict(_ph_ig, platform="instagram", url="https://www.instagram.com/x"), _NOW)
+    assert _mv[0].get("platform") is None and _mv[0]["url"].startswith("https://www.youtube.com"), "영상이 있는 항목엔 platform 을 붙이지 않는다"
+    print("[OK] (v4.11.23) detect_platform 6종 · 플랫폼 예고 병합(URL 없는 예고에만 · 영상 있으면 그대로)")
 
     print("\nSUCCESS: xtweet self-test 통과")

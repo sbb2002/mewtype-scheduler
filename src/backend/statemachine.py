@@ -12,6 +12,8 @@ import logging
 from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
 
+from . import preview  # (v4.11.23) hold_until — preview 는 stdlib 만 쓰므로 순환 import 없음
+
 logger = logging.getLogger(__name__)
 
 # 상수 — v3_impl_spec.md §0.2 그대로
@@ -19,7 +21,6 @@ PRELIVE_LEAD_SEC = 20 * 60  # 1200초 — (v4a D2) scheduled_start 20분 전부�
 PRELIVE_TIGHT_SEC = 3 * 60  # 180초 — watching 체크 간격 (3분)
 WATCH_LATE_DEMOTE_SEC = 2 * 60 * 60  # 7200초 — watching 에서 announced 강등 경계 (2시간)
 NOURL_SEARCH_DELAY_SEC = 2 * 60  # 120초 — (v4a D4) URL 없는 예고: 시작+2분에 search.list 1회
-NOURL_DROP_SEC = 60 * 60  # 3600초 — (v4a D4) URL 없는 예고: 예고+1시간까지 live 못 오르면 out
 LIVE_EARLY_SEC = 10 * 60  # 600초 — live 초기 체크 간격 (10분, +60분 미만)
 LIVE_EARLY_WINDOW_SEC = 60 * 60  # 3600초 — live 초기/후기 경계 (60분)
 LIVE_TIGHT_SEC = 5 * 60  # 300초 — live 후기 체크 간격 (5분, +60분 이상). 프론트엔드가 읽는 raw CDN 캐시가 max-age=300 이라 3분은 화면에 반영되지 않음 (v3 개선 WP-5)
@@ -125,7 +126,8 @@ def derive(
         9. end→upcoming (예고 스트림 재등장) · (v4a D6) end→live (같은 영상 재관측)
        10. membership 특례 (waiting 스킵, live_seen 시 직행)
        11. (v4a D4) URL 없는 예고: 시작+2분에 search.list 1회 신호(`nourl-search`)
-       12. (v4a D4) URL 없는 예고: 예고+1시간까지 live 못 오름 → out
+       12. (v4.11.23) URL 없는 예고: preview.hold_until(그날 끝 KST 04:00 · 플랫폼 예고는 03:50) 도달 → out
+           (구 규칙 +1시간 out 폐지 — 늦게 시작한 같은 멤버 영상이 흡수할 수 있게 그날 끝까지 남긴다)
     """
     now = _parse_iso(now_iso)
     state = item.get("state", "announced")
@@ -160,18 +162,24 @@ def derive(
 
         # (v4a D4) URL 없는 예고
         elif not video_id:
-            if ss and (now - ss).total_seconds() >= NOURL_DROP_SEC:
-                # 규칙 12: 예고 시각 +1시간까지 live 로 못 올라감 → out
+            # (v4.11.23) 규칙 12: 그날 끝(hold_until)에 도달 → out. 플랫폼 예고는 시작 신호가 없어 이것만 내린다.
+            hold = preview.hold_until(item)
+            hold_dt = _parse_iso(hold) if hold else None
+            if hold_dt and now >= hold_dt:
                 next_state = "out"
                 next_check_at = None
-                log.append(f"nourl-drop {item_id}")
+                log.append(f"nourl-dayend {item_id}")
+            elif item.get("platform"):
+                # (v4.11.23) 플랫폼 예고: 검색 신호 없음(YouTube 검색은 의미 없음), 처음부터 hold 까지 대기
+                next_state = state
+                next_check_at = hold
             elif ss and now >= ss + timedelta(seconds=NOURL_SEARCH_DELAY_SEC):
                 # 규칙 11: 시작+2분 search.list 1회 — 실행은 reconcile(preview_build) 이 한다.
-                # 여기서는 "검색할 때"라는 신호만 로그로 내고, 다음 확인은 out 판정 시각.
+                # 여기서는 "검색할 때"라는 신호만 로그로 내고, 다음 확인은 hold 시각(그날 끝).
                 if not item.get("search_checked"):
                     log.append(f"nourl-search {item_id}")
                 next_state = state
-                next_check_at = _to_iso(ss + timedelta(seconds=NOURL_DROP_SEC))
+                next_check_at = hold
             elif ss:
                 next_state = state
                 next_check_at = _to_iso(ss + timedelta(seconds=NOURL_SEARCH_DELAY_SEC))
@@ -358,13 +366,37 @@ if __name__ == "__main__":
     assert t.next_state == "announced" and t.next_check_at == "2026-08-31T13:02:00Z", t
     t = derive(item_4, "2026-08-31T13:02:00Z")          # ss+2분: 검색 신호
     assert t.next_state == "announced" and any("nourl-search" in l for l in t.log), t
-    assert t.next_check_at == "2026-08-31T14:00:00Z", t
+    assert t.next_check_at == "2026-08-31T19:00:00Z", t   # (v4.11.23) 그날 끝 KST 04:00
     t = derive(dict(item_4, search_checked=True), "2026-08-31T13:30:00Z")
     assert not any("nourl-search" in l for l in t.log), "검색은 1회만"
-    t = derive(item_4, "2026-08-31T14:00:00Z")          # ss+1시간: out
-    assert t.next_state == "out" and t.next_check_at is None, t
+    t = derive(item_4, "2026-08-31T14:00:00Z")          # (v4.11.23) ss+1시간: 지각 유지 — out 아님
+    assert t.next_state == "announced" and t.next_check_at == "2026-08-31T19:00:00Z", t
+    t = derive(item_4, "2026-08-31T19:00:00Z")          # 그날 끝(hold_until): out
+    assert t.next_state == "out" and t.next_check_at is None and any("nourl-dayend" in l for l in t.log), t
     assert derive(dict(item_4, assumed_live=True), "2026-08-31T13:40:00Z").next_state == "announced", "assumed-live 폴백 폐지(D5)"
-    print("  ss-10분 announced 유지 · ss+2분 nourl-search · ss+1h out · assumed_live 무시")
+    print("  ss-10분 announced 유지 · ss+2분 nourl-search · ss+1h 지각 유지 · 그날 끝 out(nourl-dayend) · assumed_live 무시")
+
+    print("\n" + "=" * 70)
+    print("✓ (v4.11.23) 규칙 12: URL 없는 예고는 그날 끝까지 announced 유지 · 플랫폼 예고는 03:50 out")
+    print("=" * 70)
+    item_5 = {"id": "pv_test5", "state": "announced", "scheduled_start": "2026-12-02T21:30:00Z",
+              "state_since": "2026-12-02T21:00:00Z", "video_id": None}
+    t = derive(item_5, "2026-12-03T00:30:00Z")          # ss+3h (예전 expires 시점): 남는다
+    assert t.next_state == "announced" and any("nourl-search" in l for l in t.log), t
+    assert t.next_check_at == "2026-12-03T19:00:00Z", t
+    t = derive(item_5, "2026-12-03T19:00:00Z")          # 그날 끝: out
+    assert t.next_state == "out" and any("nourl-dayend" in l for l in t.log), t
+    item_p = {"id": "pv_test6", "state": "announced", "scheduled_start": "2026-11-28T14:00:00Z",
+              "state_since": "2026-11-28T10:00:00Z", "video_id": None, "platform": "instagram",
+              "url": "https://www.instagram.com/arale_yumemita"}
+    t = derive(item_p, "2026-11-28T14:02:00Z")          # ss 이후에도 검색 신호 없음
+    assert t.next_state == "announced" and not any("nourl-search" in l for l in t.log), t
+    assert t.next_check_at == "2026-11-28T18:50:00Z", t   # 처음부터 hold(03:50)
+    t = derive(item_p, "2026-11-28T18:49:59Z")
+    assert t.next_state == "announced", t
+    t = derive(item_p, "2026-11-28T18:50:00Z")          # KST 11-29 03:50: out
+    assert t.next_state == "out" and any("nourl-dayend" in l for l in t.log), t
+    print("  URL 없는 예고 ss+3h 남음 · 그날 끝 out · 플랫폼 예고 검색 신호 없음 · 03:50 out")
 
     print("\n" + "=" * 70)
     print("✓ 규칙 5: live, actual_start 60분 미만 → check in 10min")

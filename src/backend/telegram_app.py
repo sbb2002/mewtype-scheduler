@@ -5016,14 +5016,20 @@ def _maybe_personal_schedule(raw: str, *, tag: str | None, channel_key: str,
                                      quote=quote, tag=tag):
         _preserve_raw("personal_schedule_url", raw, {"channel_key": channel_key, "tag": tag}, now_iso)
         return   # 유튜브 URL 이 있었음(raw 또는 quote) — 반영/스킵 여부와 무관하게 아래로 안 넘어감
-    if _maybe_nonyt_url_notice(gh, raw, tag, now_iso):
+    # (v4.11.23) YouTube 가 아닌 플랫폼 예고(인스타 라이브 등)면 소식 경로(②)를 건너뛰고 텍스트 예고(③)로 간다.
+    platform, purl = xtweet.detect_platform(raw)
+    if not platform and _maybe_nonyt_url_notice(gh, raw, tag, now_iso):
         return   # 비유튜브 URL 이 있었음 — 소식 경로가 처리(등록/스킵 모두 포함)
 
     try:
         row = xtweet.parse_schedule(raw, channel_key=channel_key, tag=tag,
-                                    now_iso=now_iso, handle=handle)
+                                    now_iso=now_iso, handle=handle, platform_kw=bool(platform))
     except Exception:
         log.exception("parse_schedule 실패")
+        return
+    if platform and (not row or row.get("time_tbd")):
+        # (v4.11.23) 플랫폼 예고인데 시각을 못 뽑았다 — 기존 소식 경로(URL 이 있을 때만 의미 있음)로 넘기고 끝
+        _maybe_nonyt_url_notice(gh, raw, tag, now_iso)
         return
     if not row:
         return
@@ -5054,7 +5060,15 @@ def _maybe_personal_schedule(raw: str, *, tag: str | None, channel_key: str,
     if confirmed is not True:
         log.info("텍스트 예고 후보 — LLM 최종 확인 미통과(%s) → 미등록", confirmed)
         _llm_record(gh, "own_broadcast", channel_key, f"본인 방송 예고 아님 — {raw[:60]}", _own_reason, now_iso=now_iso, input=_inp(raw, channel_key=channel_key, tag=tag, quote=quote))
+        if platform and purl:
+            # (v4.11.23) 플랫폼 예고 판정이 아니면 URL 이 있는 경우 기존처럼 소식 경로로 넘긴다
+            _maybe_nonyt_url_notice(gh, raw, tag, now_iso)
         return
+
+    if platform:
+        # (v4.11.23) 플랫폼 예고 — 주소는 본문 URL, 없으면 트윗 주소. 영상이 없으니 merge_personal_schedule 이 URL 없는 예고에만 붙인다.
+        row["platform"] = platform
+        row["url"] = purl or _tweet_url_from_tag(tag or "") or row.get("url")
 
     try:                                  # 되돌리기용 — 합쳐질 기존 항목(있으면)의 합치기 전 모습
         _pv0, _ = gh.read_json(_PREVIEW_PATH)
@@ -5079,7 +5093,7 @@ def _maybe_personal_schedule(raw: str, *, tag: str | None, channel_key: str,
     link = row.get("url") or ""
     _auto_dm(
         gh, "announced",   # (v4a) 옛 이름 scheduled — 레벨 표에 없어 v3.0 부터 안 나갔다
-        f"📅 <b>{html.escape(name)}</b> 본인 예고 감지 → {when}"
+        f"📅 <b>{html.escape(name)}</b> 본인 예고 감지{(' (' + platform.upper() + ')') if platform else ''} → {when}"
         + (f"\n{html.escape(link)}" if link else "")
         + ("\n\n↩️ /undo 로 되돌릴 수 있습니다." if changed else ""),
     )

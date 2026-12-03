@@ -72,7 +72,8 @@ def _scheduled_wake_times(preview: dict, now_iso: str) -> list[str]:
     """URL 없는 announced(자리표시) 아이템의 다음 reconcile(전체) 시각 목록 — '지금 ~ +_SCHED_WAKE_LOOKAHEAD_SEC' 안의 것만.
 
     (v4a D4) 예고 시각 자체가 아니라 FSM 이 URL 없는 예고에 주는 시각을 쓴다: 시작+2분(search.list 1회,
-    아직 안 했을 때)과 시작+1시간(out 판정). 영상 있는 아이템은 reconcile(영상) 이 따로 맡는다.
+    아직 안 했을 때)과 out 판정 시각. 영상 있는 아이템은 reconcile(영상) 이 따로 맡는다.
+    (v4.11.23) out 판정 시각 = preview.hold_until(그날 끝 KST 04:00 · 플랫폼 예고는 03:50). 플랫폼 예고는 검색 시각이 없다.
     """
     try:
         now = datetime.fromisoformat(now_iso.replace("Z", "+00:00"))
@@ -90,8 +91,12 @@ def _scheduled_wake_times(preview: dict, now_iso: str) -> list[str]:
             t0 = datetime.fromisoformat(ss.replace("Z", "+00:00"))
         except ValueError:
             continue
-        marks = [t0 + timedelta(seconds=statemachine.NOURL_DROP_SEC)]
-        if not it.get("search_checked"):
+        # (v4.11.23) out 판정 = hold_until(그날 끝 · 플랫폼 03:50). 시각이 없으면(time_tbd) 이 틱에서 잡을 것이 없다.
+        marks = []
+        hold = preview_mod.hold_until(it)
+        if hold:
+            marks.append(datetime.fromisoformat(hold.replace("Z", "+00:00")))
+        if not it.get("platform") and not it.get("search_checked"):
             marks.append(t0 + timedelta(seconds=statemachine.NOURL_SEARCH_DELAY_SEC))
         for t in marks:
             if now < t <= horizon:
@@ -904,11 +909,17 @@ if __name__ == "__main__":
         {"state": "announced", "scheduled_start": "2026-09-01T13:00:00Z", "time_tbd": True}, # time_tbd → 제외
         {"state": "upcoming",  "scheduled_start": "2026-09-01T13:00:00Z"},   # announced 아님 → 제외
     ]}
-    # (v4a D4) 13:30 예고 → +2분(13:32 검색) · +1시간(14:30 out). 11:00 예고의 +1시간(12:00)은 now 와 같아 제외.
-    assert _scheduled_wake_times(_pv, _now) == ["2026-09-01T13:32:00Z", "2026-09-01T14:30:00Z"], _scheduled_wake_times(_pv, _now)
+    # (v4a D4 · v4.11.23) 13:30 예고 → +2분(13:32 검색). out 시각 = 그날 끝(09-02 04:00 KST = 19:00Z)은 now+3h 밖이라 제외.
+    assert _scheduled_wake_times(_pv, _now) == ["2026-09-01T13:32:00Z"], _scheduled_wake_times(_pv, _now)
     _pv2 = {"items": [{"state": "announced", "scheduled_start": "2026-09-01T11:30:00Z", "search_checked": True}]}
-    assert _scheduled_wake_times(_pv2, _now) == ["2026-09-01T12:30:00Z"], "검색을 이미 했으면 out 시각만"
-    print("[OK] _scheduled_wake_times (v4a D4: +2분 검색 · +1시간 out)")
+    assert _scheduled_wake_times(_pv2, _now) == [], "(v4.11.23) +1시간 out 폐지 — 그날 끝(19:00Z) 밖이면 없음"
+    # (v4.11.23) 그날 끝(hold_until) 이 창 안이면 그 시각 · 플랫폼 예고는 03:50(18:50Z) · 플랫폼은 검색 시각 없음
+    _pv3 = {"items": [
+        {"state": "announced", "scheduled_start": "2026-09-01T13:30:00Z"},
+        {"state": "announced", "scheduled_start": "2026-09-01T10:00:00Z", "platform": "instagram"},
+    ]}
+    assert _scheduled_wake_times(_pv3, "2026-09-01T18:30:00Z") == ["2026-09-01T18:50:00Z", "2026-09-01T19:00:00Z"],         _scheduled_wake_times(_pv3, "2026-09-01T18:30:00Z")
+    print("[OK] _scheduled_wake_times (v4a D4: +2분 검색 · (v4.11.23) 그날 끝 · 플랫폼 03:50)")
 
     _a = {"items": [{"state": "live", "id": "pv_1", "video_id": "v1", "last_updated": "x"}]}
     _bv = {"items": [{"state": "live", "id": "pv_1", "video_id": "v1", "last_updated": "y"}]}
