@@ -4569,6 +4569,17 @@ def _recheck_new_items(gh, now_iso: str, *, via: str = "ingest") -> None:
             return
         data, _ = gh.read_json(_TWEETS_PATH)
         now = datetime.fromisoformat(now_iso.replace("Z", "+00:00"))
+        # 이미 취소·변경을 일으킨 글은 다시 넣지 않는다 — 어제 취소 글이 오늘 새 예고를 또 취소한 사고(2026-12-04 리츠)
+        acts, _ = gh.read_json(_LLM_ACTIONS_PATH)
+        used = set()
+        for a in (acts or {}).get("items") or []:
+            if a.get("kind") != "broadcast_change" or not a.get("undo"):
+                continue
+            inp = a.get("input") or {}
+            m = _TWEET_ID_IN_TAG_RE.search(inp.get("tag") or "")
+            if m:
+                used.add(m.group(1))
+            used.update(str(x) for x in (inp.get("tweet_ids") or []))
         for it in new:
             src_m = _STATUS_ID_RE.search(it.get("src_url") or "")
             tws = []
@@ -4578,7 +4589,8 @@ def _recheck_new_items(gh, now_iso: str, *, via: str = "ingest") -> None:
                     age = (now - datetime.fromisoformat(at.replace("Z", "+00:00"))).total_seconds()
                 except (ValueError, AttributeError):
                     continue
-                if 0 <= age <= _RECHECK_LOOKBACK_SEC and not (src_m and str(t.get("id")) == src_m.group(1)):
+                if (0 <= age <= _RECHECK_LOOKBACK_SEC and str(t.get("id")) not in used
+                        and not (src_m and str(t.get("id")) == src_m.group(1))):
                     tws.append(t)
             # 글마다 따로(최신부터) — 「취소됨」 이 가리킬 글이 판정한 그 글이 되게. 취소 · 변경이 나오면 멈춘다
             tws.sort(key=lambda t: t.get("posted_at") or t.get("received_at") or "", reverse=True)
@@ -4635,7 +4647,7 @@ def _auto_edit_once_core(gh, item_id: str, level: str, now_iso: str, *, tweets: 
                                 f"방송 취소 1건 — {_kst_label(item.get('scheduled_start'))} "
                                 f"{(item.get('title_ko') or item.get('title') or '')[:24]}",
                                 plan.get("reason"), undo={"type": "restore_items", "items": [item], "unsuppress": unsup},
-                                now_iso=now_iso, input=_inp(raw, channel_key=ck))
+                                now_iso=now_iso, input=_inp(raw, channel_key=ck, tweet_ids=[str(t.get("id")) for t in tw if t.get("id")]))
                     _preserve_raw("broadcast_change", raw, {"channel_key": ck, "action": "del", "via": "1회 판정",
                                                             "reason": plan.get("reason")}, now_iso)
                 msgs.append("트윗 판정: 취소 — 「취소됨」 표시" if removed else "트윗 판정: 취소 — 표시 실패")
@@ -4649,7 +4661,7 @@ def _auto_edit_once_core(gh, item_id: str, level: str, now_iso: str, *, tweets: 
                 _llm_record(gh, "broadcast_change", ck, f"방송 시각 변경 1건 → {_kst_label(when)}", plan.get("reason"),
                             undo={"type": "restore_fields",
                                   "changes": [{"id": item_id, "field": "scheduled_start", "from": cur, "to": when}]},
-                            now_iso=now_iso, input=_inp(raw, channel_key=ck))
+                            now_iso=now_iso, input=_inp(raw, channel_key=ck, tweet_ids=[str(t.get("id")) for t in tw if t.get("id")]))
                 _preserve_raw("broadcast_change", raw, {"channel_key": ck, "action": "edit", "via": "1회 판정",
                                                         "reason": plan.get("reason")}, now_iso)
                 msgs.append(f"트윗 판정: 시각 변경 → {_kst_label(when)}")
@@ -9465,13 +9477,31 @@ if __name__ == "__main__":
             assert not _by["pvOld"].get("cancelled"), "이번에 생기지 않은 예고는 건드리지 않는다"
             assert [("パルカ" in c["text"], "お休み" in c["text"]) for c in _FakeChangeLLM._CALLS] == [(True, False), (False, True)], \
                 _FakeChangeLLM._CALLS
+            # 취소 기록에 쓴 글 id 가 남는지 (재확인 경로로 취소한 글도 다음 재확인에서 빠지게)
+            _cx = [a for a in (gc3.store.get("llm_actions.json") or {}).get("items") or []
+                   if a.get("kind") == "broadcast_change" and a.get("undo")]
+            assert _cx and _cx[0]["input"].get("tweet_ids") == ["2125526009885917567"], _cx
             _FakeChangeLLM._CALLS.clear()
             gc4 = _FakeGH()
             gc4.store[_PREVIEW_PATH] = {"items": [dict(_y22)]}
             gc4.store[_TWEETS_PATH] = {"tweets": {"yuno": []}}
             _recheck_new_items(gc4, _N3)
             assert not _FakeChangeLLM._CALLS and not gc4.store[_PREVIEW_PATH]["items"][0].get("cancelled")
+            # 어제 이미 취소를 일으킨 글(llm_actions 기록의 tag · tweet_ids)은 오늘 새 예고 재확인에서 뺀다 — 2026-12-04 리츠 사고
+            _FakeChangeLLM._CALLS.clear()
+            for _gk, _inp_used in (("gc5", {"tag": "p#https://x.com/#1tweet-2125526009885917567"}),
+                                   ("gc6", {"tweet_ids": ["2125526009885917567"]})):
+                _g = _FakeGH()
+                _g.store[_PREVIEW_PATH] = {"items": [dict(_y22)]}
+                _g.store[_TWEETS_PATH] = {"tweets": {"yuno": [
+                    {"id": "2125526009885917567", "posted_at": "2026-11-25T09:44:25Z", "text": "お休み",
+                     "url": "https://x.com/yuno_yumemita/status/2125526009885917567"}]}}
+                _g.store["llm_actions.json"] = {"items": [{"kind": "broadcast_change", "undo": {"type": "restore_items", "items": []},
+                                                           "input": _inp_used}]}
+                _recheck_new_items(_g, _N3)
+                assert not _FakeChangeLLM._CALLS and not _g.store[_PREVIEW_PATH]["items"][0].get("cancelled"), (_gk, _FakeChangeLLM._CALLS)
             _llm_mod5.LLMClient = _FakeChangeLLM
+            print("[OK] (v4.11.24) 이미 취소 · 변경을 일으킨 글은 새 예고 재확인에서 뺀다")
             print("[OK] (v4.11.21 c-3) 늦게 생긴 예고 → 최근 글과 하나씩 재확인 · 취소 글을 가리켜 「취소됨」 · 글 없으면 LLM 0회")
 
             # d. _apply_preview_edit date → info_source manual · 영상 없는 항목 expires_at 재계산
