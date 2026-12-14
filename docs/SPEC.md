@@ -1008,6 +1008,10 @@ def build_archive_appends(prev_archive, gone_items, now_iso) -> (new_archive, ch
      `_supersedes`(±45분) 또는 `_late_supersedes` 가 맞으면 흡수하고, 여럿이면 `abs(vs − ss)` 가 가장 작은 것. platform 자리표시는 어떤 영상에도 흡수 안 됨.
      gone(아카이브): 시각 있는 자리표시 · 플랫폼 예고 = `preview.hold_until` 도달(예전 `expires_at`(ss+3h) 대신 — out 판정은 FSM). 시각 없음 · `time_tbd` = 기존 `expires_at` / `first_seen`+18h.
      아니면 FSM(규칙 11 · 12 · 지각 강등).
+   · (v4.11.25) **자기 방송 있는 게스트 빼기** `drop_guests_with_own_stream`(섹션 3 뒤, 정렬 전): 영상 카드의 `collab_with` 멤버가 자기 채널 영상
+     (`channel_key` = 그 멤버 · `video_id` 있음 · 취소 없음)을 갖고, 두 영상 시각(`actual_start`, 없으면 `scheduled_start`) 차가 ±20분(`OWN_STREAM_GUEST_SEC`) 안이면
+     게스트에서 뺀다 — 시점별 송출 콜라보에서 한 멤버 레인에 카드가 둘 뜨지 않게. 게스트가 다 빠지면 `collab_with` = null, `kind` "collab" → null(group 제외).
+     URL 없는 자기 예고는 근거가 아니다. 관리 페이지로 넣은 게스트도 이 조건이면 다음 수집에서 빠진다.
 4. **ytnotif 머지** — video_id 로 `items` 직접 스캔(ytnotif 는 channel_key 없음). `reminder`/`sub_start` →
    매칭 아이템 live 승격, `tunein` → scheduled_start 보강. 미매칭+채널미상은 skip
    (다음 tick 이 videos.list 후보로 흡수. 회원전용 자동카드는 `INGEST_YT_ENABLED` 뒤).
