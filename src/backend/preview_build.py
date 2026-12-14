@@ -22,6 +22,9 @@ if TYPE_CHECKING:
 # 최소 유예 시간. (3h 시절 도입한 보정 — light tick 간격 2회 + 여유 기준, 현재도 값 유지)
 STALE_REMOVE_SEC = 6 * 3600 + 1800  # 6.5h
 
+# (v4.11.25) 게스트 멤버에게 자기 채널 방송이 이 창 안에 있으면 남의 카드 게스트에서 뺀다(시점별 송출 콜라보).
+OWN_STREAM_GUEST_SEC = 20 * 60
+
 # announced/upcoming 예고가 실물 upcoming/live 로 확정되는 시간 범위.
 # 한 멤버가 저녁+翌朝 2슬롯을 잡는 경우도 있으므로 날짜 아니라 시간 근접.
 # (v3.8.10) 4h → 45분. preview.match_item 기본 창과 같은 값 — 둘이 다르면 match_item 이 따로
@@ -157,6 +160,25 @@ def absorb_placeholders(items: list, video: dict) -> list:
             continue
         out.append(it)
     return out
+
+
+def drop_guests_with_own_stream(items: list) -> None:
+    """(v4.11.25) 게스트가 ±20분 안에 자기 채널 방송(영상)이 있으면 남의 카드 collab_with 에서 뺀다 — 제자리 수정.
+
+    2026-12-14 BOMBANANA: 셋이 각자 자기 채널에서 송출했는데, 노노카가 리츠 예고를 인용해 리츠 카드에도
+    게스트로 붙어 노노카 줄에 카드가 둘 떴다. 같은 시각에 자기 방송이 있으면 그쪽이 그 멤버의 방송이다.
+    """
+    own = [(it["channel_key"], _late_start(it)) for it in items
+           if it.get("video_id") and not it.get("cancelled") and _late_start(it)]
+    for it in items:
+        cw, ss = it.get("collab_with"), _late_start(it)
+        if not (cw and ss and it.get("video_id")):
+            continue
+        keep = [g for g in cw if not any(k == g and abs(_age_sec(t, ss)) <= OWN_STREAM_GUEST_SEC for k, t in own)]
+        if keep != cw:
+            it["collab_with"] = keep or None
+            if not keep and it.get("kind") == "collab" and it.get("host") != "group":
+                it["kind"] = None
 
 
 def _keep_cancelled(item: dict, items: list, gone_items: list, now_iso: str) -> None:
@@ -503,6 +525,8 @@ def build_preview(
             it["scheduled_start"] = nx_item.get("scheduled_start")
         it["last_updated"] = now_iso
         items[idx] = it
+
+    drop_guests_with_own_stream(items)   # (v4.11.25)
 
     # ─ 4. 정렬 및 반환 ─
     # (v4a) 예전 방식(salt 없음)으로 만들어진 중복 id 정리 — 관리 수정·삭제·번역 반영이 id 로 대상을 찾는다
@@ -1383,6 +1407,29 @@ if __name__ == "__main__":
     _r6 = build_preview(channels_cfg_g, {}, {"items": [_ig]}, "2026-12-03T18:50:00Z")
     assert _r6[0]["items"] == [] and len(_r6[3]) == 1, _r6
     print("(v4.11.23) 늦게 시작한 영상 흡수(아라레 12-03 재현 · 대조 3종) · 플랫폼 예고 흡수 제외 · 그날 끝 · 03:50 아카이브")
+
+    # (v4.11.25) 2026-12-14 BOMBANANA 재현 — 노노카가 자기 채널 방송이 있으면 리츠 카드 게스트에서 빠진다
+    _rt = {"id": "pvR", "channel_key": "ritsu", "video_id": "2fIxJpEiUfM", "state": "live", "kind": "collab",
+           "scheduled_start": "2026-12-14T13:30:00Z", "actual_start": "2026-12-14T13:30:21Z", "collab_with": ["nonoka"]}
+    _nn = {"id": "pvN", "channel_key": "nonoka", "video_id": "_KY-FY0tVrc", "state": "live",
+           "scheduled_start": "2026-12-14T13:30:00Z", "actual_start": "2026-12-14T13:33:00Z", "collab_with": None}
+    _a = [dict(_rt), dict(_nn)]
+    drop_guests_with_own_stream(_a)
+    assert _a[0]["collab_with"] is None and _a[0]["kind"] is None, _a[0]
+    _far = [dict(_rt), dict(_nn, actual_start="2026-12-14T13:51:00Z")]           # 21분 차 — 다른 방송으로 본다
+    drop_guests_with_own_stream(_far)
+    assert _far[0]["collab_with"] == ["nonoka"], _far[0]
+    _ph = [dict(_rt), dict(_nn, video_id=None)]                                    # URL 없는 자기 예고는 근거 아님
+    drop_guests_with_own_stream(_ph)
+    assert _ph[0]["collab_with"] == ["nonoka"], _ph[0]
+    _two = [dict(_rt, collab_with=["arale", "nonoka"]), dict(_nn)]                # 다른 게스트는 남는다
+    drop_guests_with_own_stream(_two)
+    assert _two[0]["collab_with"] == ["arale"] and _two[0]["kind"] == "collab", _two[0]
+    _bp = build_preview(channels_cfg, {}, {"items": [dict(_rt, url="u", first_seen="t", last_updated="t", source="api"),
+                                                     dict(_nn, url="u2", first_seen="t", last_updated="t", source="api")]},
+                        "2026-12-14T13:40:00Z")[0]["items"]
+    assert next(i for i in _bp if i["id"] == "pvR")["collab_with"] is None, _bp
+    print("✓ (v4.11.25) 자기 채널 방송이 ±20분 안에 있는 게스트는 남의 카드에서 뺀다(21분 · URL 없는 예고 · 다른 게스트는 유지)")
 
     print("SUCCESS: 모든 17개 self-test scenarios passed ✓ (v4a)")
     print("=" * 70)
